@@ -405,6 +405,9 @@ function useTab(): {
 
 ### 8. Hidden tabs and sleeping
 
+[HUD-016](hud-016-tab-lifecycle.md) specifies v2 sleeping in detail: the
+sleep policy, holds, web guests in Electron, and crash recovery.
+
 - v1 never unmounts a mounted tab because it is hidden. Session work keeps
   running because its tab exists. Lazy restore (section 5) is the only v1
   memory saving.
