@@ -32,6 +32,37 @@ export const HUDSON_ELECTRON_REQUEST = 'hudson:bridge:request';
 /** webContents.send channel for host → page events. */
 export const HUDSON_ELECTRON_EVENT = 'hudson:bridge:event';
 
+// --- web guests (HUD-016 §6) --------------------------------------------------
+
+/** The app channel for web guests: the shell binds guests to tabs, main reports their state. */
+export const HUDSON_GUESTS_CHANNEL = 'hudson.guests';
+
+/** One guest as main sees it. `guestId` is the guest's `webContents.id`. */
+export interface HudsonGuestState {
+  guestId: number;
+  /** The tab that holds the guest, once the shell binds it. */
+  instanceId: string | null;
+  appId: string | null;
+  url: string;
+  partition: string;
+  loading: boolean;
+  audible: boolean;
+  devtools: boolean;
+  crashed: boolean;
+  unresponsive: boolean;
+}
+
+/** Shell → main, as `channel.request` bodies on HUDSON_GUESTS_CHANNEL. */
+export type HudsonGuestsRequest =
+  | { op: 'bind'; guestId: number; instanceId: string; appId?: string }
+  | { op: 'list' };
+
+/** Main → shell, as `channel` events on HUDSON_GUESTS_CHANNEL. */
+export type HudsonGuestsEvent =
+  | { type: 'state'; guest: HudsonGuestState }
+  | { type: 'closed'; guestId: number; instanceId: string | null }
+  | { type: 'rejected'; reason: 'partition' | 'url'; src: string; partition: string };
+
 /**
  * Page → host requests. Each gets one reply.
  *

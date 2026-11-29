@@ -9,6 +9,7 @@
 import { BrowserWindow, shell, type BrowserWindowConstructorOptions } from 'electron';
 import { fileURLToPath } from 'node:url';
 import type { HudsonBridge } from './bridge';
+import { installGuests, type HudsonGuestOptions } from './guests';
 
 /** The ready-made preload script, for windows that don't need their own. */
 export const HUDSON_PRELOAD = fileURLToPath(new URL('./preload.cjs', import.meta.url));
@@ -26,12 +27,20 @@ export interface HudsonWindowOptions {
   backgroundColor?: string;
   /** Called for window.open and target=_blank. Return true if handled; otherwise it opens in the system browser. */
   onOpenUrl?: (url: string) => boolean;
+  /**
+   * Allow `<webview>` guests under HudsonKit's policy (HUD-016 §6). Turns on
+   * `webviewTag`, checks each guest's partition and URL, replaces any preload
+   * it asks for, and reports guest state on the `hudson.guests` channel.
+   * Needs `bridge`. Without it, `webviewTag` stays off.
+   */
+  guests?: HudsonGuestOptions;
   /** Anything else for the BrowserWindow. `webPreferences` merges over the defaults. */
   window?: BrowserWindowConstructorOptions;
 }
 
 export function createHudsonWindow(options: HudsonWindowOptions = {}): BrowserWindow {
   const { webPreferences, ...windowOptions } = options.window ?? {};
+  if (options.guests && !options.bridge) throw new Error('createHudsonWindow: guests needs a bridge');
   const win = new BrowserWindow({
     width: 1280,
     height: 840,
@@ -48,10 +57,13 @@ export function createHudsonWindow(options: HudsonWindowOptions = {}): BrowserWi
       sandbox: true,
       nodeIntegration: false,
       ...webPreferences,
+      // Guests only under the policy: an app can't turn the tag on by itself here.
+      webviewTag: !!options.guests,
     },
   });
 
   options.bridge?.attach(win.webContents);
+  if (options.guests && options.bridge) installGuests(win, options.bridge, options.guests);
   win.once('ready-to-show', () => win.show());
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (!options.onOpenUrl?.(url) && /^https?:/i.test(url)) void shell.openExternal(url);
