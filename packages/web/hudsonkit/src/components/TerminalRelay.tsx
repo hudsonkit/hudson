@@ -50,6 +50,8 @@ export interface TerminalRelayProps {
   relay: TerminalRelayHandle;
   fontSize?: number;
   fontFamily?: string;
+  /** Weight for normal (non-bold) cells. Absent keeps xterm's `normal`; ANSI bold keeps its own bold weight. */
+  fontWeight?: 'normal' | 'bold' | '100' | '200' | '300' | '400' | '500' | '600' | '700' | '800' | '900' | number;
   scrollback?: number;
   renderer?: TerminalRendererPreference;
   readOnly?: boolean;
@@ -297,6 +299,7 @@ function TerminalRelayInner({
   relay,
   fontSize = 12,
   fontFamily = "'JetBrains Mono', 'Hack Nerd Font', monospace",
+  fontWeight,
   scrollback = 5000,
   renderer = 'auto',
   readOnly = false,
@@ -324,6 +327,7 @@ function TerminalRelayInner({
     sendInput,
     resize,
     onData,
+    onDimensions,
     connect,
     disconnect,
     controlMode = 'owner',
@@ -354,6 +358,8 @@ function TerminalRelayInner({
   const dragCounter = useRef(0);
   const readOnlyRef = useRef(effectiveReadOnly);
   const lastSentDimsRef = useRef<{ cols: number; rows: number } | null>(null);
+  // An observer renders at the grid the relay accepted, not at its own size.
+  const acceptedObserverDimsRef = useRef<{ cols: number; rows: number } | null>(null);
   const resizeFrameRef = useRef<number | null>(null);
   const startConnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onReadyRef = useRef(onReady);
@@ -413,14 +419,16 @@ function TerminalRelayInner({
     const term = termRef.current;
     if (!fit || !term) return null;
     try {
-      fit.fit();
+      const proposed = fit.proposeDimensions();
+      if (!proposed) return null;
+      // An observer with an accepted grid keeps it; everyone else fits the container.
+      if (controlMode !== 'observe' || !acceptedObserverDimsRef.current) fit.fit();
+      emitResize(proposed.cols, proposed.rows);
+      return acceptedObserverDimsRef.current ?? { cols: term.cols, rows: term.rows };
     } catch {
       return null;
     }
-    const dims = { cols: term.cols, rows: term.rows };
-    emitResize(dims.cols, dims.rows);
-    return dims;
-  }, [emitResize]);
+  }, [controlMode, emitResize]);
 
   const scheduleFit = useCallback(() => {
     if (resizeFrameRef.current !== null) return;
@@ -648,6 +656,7 @@ function TerminalRelayInner({
       terminal = new Terminal({
         fontSize,
         fontFamily,
+        ...(fontWeight !== undefined ? { fontWeight } : {}),
         theme: xtermTheme,
         minimumContrastRatio,
         cursorBlink: true,
@@ -734,8 +743,9 @@ function TerminalRelayInner({
     if (!term) return;
     term.options.fontSize = fontSize;
     term.options.fontFamily = fontFamily;
+    term.options.fontWeight = fontWeight ?? 'normal';
     fitTerminal();
-  }, [fitTerminal, fontSize, fontFamily]);
+  }, [fitTerminal, fontSize, fontFamily, fontWeight]);
 
   // ---- Keep xterm colors aligned with the terminal color scheme ----
   useEffect(() => {
@@ -744,6 +754,17 @@ function TerminalRelayInner({
     term.options.theme = xtermTheme;
     term.options.minimumContrastRatio = minimumContrastRatio;
   }, [minimumContrastRatio, xtermTheme]);
+
+  // ---- Follow the grid the relay accepted ----
+  useEffect(() => {
+    if (!ready || !onDimensions) return;
+    onDimensions((cols, rows) => {
+      acceptedObserverDimsRef.current = { cols, rows };
+      const term = termRef.current;
+      if (term && (term.cols !== cols || term.rows !== rows)) term.resize(cols, rows);
+    });
+    return () => onDimensions(null);
+  }, [ready, onDimensions]);
 
   // ---- Wire relay.onData → terminal.write ----
   useEffect(() => {
