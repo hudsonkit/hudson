@@ -262,6 +262,11 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   const loadKey = `${workspaceId}\u0000${windowId}`;
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const ready = !store || loadedKey === loadKey;
+  // Whether opens apply now. The load effect sets it, in the same tick it takes the early opens.
+  const readyRef = useRef(!store);
+  // Tabs opened before the store has loaded: the load would replace them, so
+  // they wait and open on top of what it restores.
+  const earlyOpensRef = useRef<Array<{ request: OpenTabRequest; opts: OpenTabOptions; instanceId: string }>>([]);
   const [pendingClose, setPendingClose] = useState<string | null>(null);
 
   // Latest values for callbacks that must stay stable.
@@ -354,7 +359,8 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
         }
       }
       const instanceId = optsRef.current.newInstanceId(request.appId);
-      updateWs((ws) => openInto(ws, request, opts, instanceId));
+      if (!readyRef.current) earlyOpensRef.current.push({ request, opts, instanceId });
+      else updateWs((ws) => openInto(ws, request, opts, instanceId));
       return instanceId;
     },
     [findInstance, openInto, updateWs],
@@ -625,6 +631,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
 
   useEffect(() => {
     if (!store) return;
+    readyRef.current = false;
     let cancelled = false;
     store
       .load({ workspaceId, windowId })
@@ -635,15 +642,19 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       .then((saved) => {
         if (cancelled) return;
         const { newGroupId: gid, newInstanceId: iid, initialTabs: seed } = optsRef.current;
+        const early = earlyOpensRef.current.splice(0);
+        readyRef.current = true;
+        const openEarly = (ws: TabWorkspaceState) => early.reduce((next, e) => openInto(next, e.request, e.opts, e.instanceId), ws);
         if (saved) {
           const restored = restoreTabState(saved, appsRef.current, gid);
-          update(() => ({ ws: restored.state, mounted: new Set(), sleeping: new Set(), tombstones: restored.tombstones, meta: new Map() }));
+          update(() => ({ ws: openEarly(restored.state), mounted: new Set(), sleeping: new Set(), tombstones: restored.tombstones, meta: new Map() }));
         } else {
           let ws = emptyTabState(gid);
-          for (const t of seed ?? []) {
+          // Seed tabs only when nothing else asked to open.
+          for (const t of early.length ? [] : seed ?? []) {
             if (appsRef.current.has(t.appId)) ws = openInto(ws, t, { placement: t.placement, inactive: ws.instances.length > 0 }, iid(t.appId));
           }
-          update(() => ({ ...initialControllerState(gid), ws }));
+          update(() => ({ ...initialControllerState(gid), ws: openEarly(ws) }));
         }
         setLoadedKey(`${workspaceId}\u0000${windowId}`);
       });
