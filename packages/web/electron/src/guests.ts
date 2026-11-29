@@ -7,6 +7,12 @@
 // the guest goes away. The shell binds each guest to its tab and hears its
 // state over the `hudson.guests` app channel.
 //
+// Main also owns what Electron gets wrong about hidden guests:
+// - It sends the page its real visibility. Electron leaves a guest in a hidden
+//   tab reporting `visible` (Orca's browser-guest-page-visibility.ts).
+// - It throttles background guests unless something holds throttling off: a
+//   capture, a recording, an agent (Orca's RendererPublicationThrottle).
+//
 // The policy functions are pure and exported for tests. `installGuests` wires
 // them to a window.
 // ---------------------------------------------------------------------------
@@ -20,6 +26,12 @@ import type { HudsonBridge } from './bridge';
 
 export type HudsonGuestLinkAction = 'tab' | 'external' | 'deny';
 
+/**
+ * Who a policy question is about. `undefined` while a guest attaches, before
+ * main has its state.
+ */
+export type HudsonGuestContext = Readonly<HudsonGuestState> | undefined;
+
 export interface HudsonGuestOptions {
   /**
    * Partitions a guest may use. Each must start with `persist:hudson-` or
@@ -27,11 +39,11 @@ export interface HudsonGuestOptions {
    */
   partitions?: (partition: string) => boolean;
   /** URLs a guest may load. Default: http and https only. */
-  allowUrl?: (url: string) => boolean;
+  allowUrl?: (url: string, guest: HudsonGuestContext) => boolean;
   /** A preload chosen by main for every guest. Default: none. */
   preload?: string;
   /** What happens to window.open and target=_blank in a guest. Default 'tab'. */
-  openLinks?: HudsonGuestLinkAction | ((url: string) => HudsonGuestLinkAction);
+  openLinks?: HudsonGuestLinkAction | ((url: string, guest: HudsonGuestContext) => HudsonGuestLinkAction);
 }
 
 // --- policy -------------------------------------------------------------------
@@ -51,13 +63,17 @@ export function isWebUrl(url: string): boolean {
   }
 }
 
+type ResolvedGuestOptions = Required<Omit<HudsonGuestOptions, 'preload'>> & Pick<HudsonGuestOptions, 'preload'>;
+
 /** The options with their defaults filled in. */
-export function resolveGuestOptions(options: HudsonGuestOptions = {}): Required<Omit<HudsonGuestOptions, 'preload'>> & Pick<HudsonGuestOptions, 'preload'> {
+export function resolveGuestOptions(options: HudsonGuestOptions = {}): ResolvedGuestOptions {
   // An app's own partition test can narrow the prefixes, never widen them.
   const custom = options.partitions;
+  // An app's own URL test can narrow http(s), never widen it.
+  const allowUrl = options.allowUrl;
   return {
     partitions: (p) => isHudsonPartition(p) && (custom ? custom(p) : true),
-    allowUrl: options.allowUrl ?? isWebUrl,
+    allowUrl: (url, guest) => isWebUrl(url) && (allowUrl ? allowUrl(url, guest) : true),
     preload: options.preload,
     openLinks: options.openLinks ?? 'tab',
   };
@@ -70,7 +86,7 @@ export function checkGuestAttach(params: { src?: string; partition?: string }, o
   const o = resolveGuestOptions(options);
   if (!o.partitions(params.partition ?? '')) return { ok: false, reason: 'partition' };
   // An empty src attaches a blank guest; its first navigation is checked then.
-  if (params.src && !o.allowUrl(params.src)) return { ok: false, reason: 'url' };
+  if (params.src && !o.allowUrl(params.src, undefined)) return { ok: false, reason: 'url' };
   return { ok: true };
 }
 
@@ -92,12 +108,30 @@ export function hardenGuestPreferences(prefs: WebPreferences & Record<string, un
 }
 
 /** What to do with a link a guest opens. Only web URLs ever leave the app. */
-export function resolveGuestLink(url: string, options: HudsonGuestOptions = {}): HudsonGuestLinkAction {
+export function resolveGuestLink(url: string, options: HudsonGuestOptions = {}, guest?: HudsonGuestContext): HudsonGuestLinkAction {
   const o = resolveGuestOptions(options);
-  const action = typeof o.openLinks === 'function' ? o.openLinks(url) : o.openLinks;
+  const action = typeof o.openLinks === 'function' ? o.openLinks(url, guest) : o.openLinks;
   if (action === 'external') return isWebUrl(url) ? 'external' : 'deny';
-  if (action === 'tab') return o.allowUrl(url) ? 'tab' : 'deny';
+  if (action === 'tab') return o.allowUrl(url, guest) ? 'tab' : 'deny';
   return 'deny';
+}
+
+/**
+ * The script main runs in a guest's page when its tab is shown or hidden.
+ * Hidden: `document.visibilityState` reads `hidden` and `visibilitychange`
+ * fires. Shown: the page's own getters come back.
+ */
+export function visibilityScript(visible: boolean): string {
+  return `(() => {
+  const d = document;
+  const was = d.visibilityState;
+  if (${visible}) { delete d.visibilityState; delete d.hidden; }
+  else {
+    Object.defineProperty(d, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    Object.defineProperty(d, 'hidden', { configurable: true, get: () => true });
+  }
+  if (d.visibilityState !== was) d.dispatchEvent(new Event('visibilitychange'));
+})();`;
 }
 
 // --- registry -----------------------------------------------------------------
@@ -107,22 +141,45 @@ interface GuestEntry {
   state: HudsonGuestState;
   /** Every listener main added to the guest, removed when it is destroyed. */
   listeners: Array<{ event: string; fn: (...args: never[]) => void }>;
+  /** Throttling holds by id. */
+  holds: Map<string, string>;
 }
 
 export interface HudsonGuestRegistry {
   /** Guests attached to this window now. */
   list(): HudsonGuestState[];
   get(guestId: number): HudsonGuestState | undefined;
+  /** The guest's WebContents, for main-process features (captures, the debugger). */
+  contents(guestId: number): WebContents | undefined;
+  /** Change reported state (`debugger`) and tell the shell. */
+  patch(guestId: number, patch: Partial<Pick<HudsonGuestState, 'debugger'>>): void;
+  /** Hold throttling off for `reason`. Returns the hold's id. */
+  hold(guestId: number, reason: string): string;
+  /** Release a hold. Unknown ids are ignored. */
+  release(holdId: string): void;
+  /** Tell the page whether its tab is shown. */
+  setVisible(guestId: number, visible: boolean): void;
   /** How many listeners main holds on a guest; 0 once it is gone. For tests and checks. */
   listenerCount(guestId: number): number;
   /** Remove the window's own handlers and forget every guest. */
   dispose(): void;
 }
 
+/** A guest that just attached, for features that build on guests (`installBrowser`). */
+export interface HudsonGuestAttached {
+  readonly registry: HudsonGuestRegistry;
+  readonly contents: WebContents;
+  readonly state: Readonly<HudsonGuestState>;
+  /** The window that holds the guest. */
+  readonly host: WebContents;
+}
+
 /** One registry per host window, so the channel can find a page's guests. */
 const registries = new Map<WebContents, GuestRegistryImpl>();
 /** Bridges that already serve the `hudson.guests` channel. */
 const servedBridges = new WeakSet<HudsonBridge>();
+const attachListeners = new Set<(guest: HudsonGuestAttached) => void>();
+let nextHold = 1;
 
 /** The partition and first URL of the guest being attached. */
 type AttachInfo = { partition: string; src: string };
@@ -169,6 +226,7 @@ class GuestRegistryImpl implements HudsonGuestRegistry {
     const entry: GuestEntry = {
       contents: guest,
       listeners: [],
+      holds: new Map(),
       state: {
         guestId: guest.id,
         instanceId: null,
@@ -180,6 +238,9 @@ class GuestRegistryImpl implements HudsonGuestRegistry {
         devtools: false,
         crashed: false,
         unresponsive: false,
+        debugger: false,
+        visible: true,
+        holds: [],
       },
     };
     this.guests.set(guest.id, entry);
@@ -190,11 +251,12 @@ class GuestRegistryImpl implements HudsonGuestRegistry {
     };
     const update = (patch: Partial<HudsonGuestState>) => {
       Object.assign(entry.state, patch);
-      this.emit({ type: 'state', guest: { ...entry.state } });
+      this.emit({ type: 'state', guest: snapshot(entry) });
     };
+    const options = resolveGuestOptions(this.options);
 
     guest.setWindowOpenHandler(({ url }) => {
-      const action = resolveGuestLink(url, this.options);
+      const action = resolveGuestLink(url, this.options, snapshot(entry));
       if (action === 'external') void shell.openExternal(url);
       else if (action === 'tab' && entry.state.appId) {
         this.bridge.send('tabs.open', { request: { appId: entry.state.appId, params: { url } } }, this.host);
@@ -203,18 +265,25 @@ class GuestRegistryImpl implements HudsonGuestRegistry {
     });
 
     const guard = ((event: Electron.Event, url: string) => {
-      if (!resolveGuestOptions(this.options).allowUrl(url)) event.preventDefault();
+      if (!options.allowUrl(url, snapshot(entry))) event.preventDefault();
     }) as never;
     on('will-navigate', guard);
     on('will-redirect', guard);
     on('will-frame-navigate', ((event: Electron.Event & { url?: string; isMainFrame?: boolean }) => {
       if (event.isMainFrame === false) return;
-      if (event.url && !resolveGuestOptions(this.options).allowUrl(event.url)) event.preventDefault();
+      if (event.url && !options.allowUrl(event.url, snapshot(entry))) event.preventDefault();
     }) as never);
 
     on('did-start-loading', (() => update({ loading: true })) as never);
     on('did-stop-loading', (() => update({ loading: false, url: guest.getURL() })) as never);
-    on('did-navigate', ((_e: unknown, url: string) => update({ url })) as never);
+    on('did-navigate', ((_e: unknown, url: string) => update({ url, crashed: false })) as never);
+    on('did-navigate-in-page', ((_e: unknown, url: string, isMainFrame: boolean) => {
+      if (isMainFrame) update({ url });
+    }) as never);
+    // A new document starts visible; a hidden tab tells it again.
+    on('dom-ready', (() => {
+      if (!entry.state.visible) runVisibility(guest, false);
+    }) as never);
     on('audio-state-changed', ((event: { audible?: boolean }) => update({ audible: !!event.audible })) as never);
     on('devtools-opened', (() => update({ devtools: true })) as never);
     on('devtools-closed', (() => update({ devtools: false })) as never);
@@ -223,17 +292,74 @@ class GuestRegistryImpl implements HudsonGuestRegistry {
     on('responsive', (() => update({ unresponsive: false })) as never);
 
     (guest.once as (e: string, f: () => void) => void)('destroyed', () => this.forget(guest.id));
-    this.emit({ type: 'state', guest: { ...entry.state } });
+    this.emit({ type: 'state', guest: snapshot(entry) });
+    const attached: HudsonGuestAttached = { registry: this, contents: guest, state: entry.state, host: this.host };
+    for (const listener of attachListeners) {
+      try {
+        listener(attached);
+      } catch (error) {
+        console.error('[hudsonkit] guest attach listener failed', error);
+      }
+    }
   }
 
   /** Bind a guest to the tab that holds it. Only this window's page may bind its own guests. */
   bind(guestId: number, instanceId: string, appId: string | undefined): HudsonGuestState {
-    const entry = this.guests.get(guestId);
-    if (!entry) throw new Error(`No guest ${guestId} in this window`);
+    const entry = this.require(guestId);
     entry.state.instanceId = instanceId;
     entry.state.appId = appId ?? entry.state.appId;
-    this.emit({ type: 'state', guest: { ...entry.state } });
-    return { ...entry.state };
+    this.emit({ type: 'state', guest: snapshot(entry) });
+    return snapshot(entry);
+  }
+
+  private require(guestId: number): GuestEntry {
+    const entry = this.guests.get(guestId);
+    if (!entry) throw new Error(`No guest ${guestId} in this window`);
+    return entry;
+  }
+
+  contents(guestId: number): WebContents | undefined {
+    const entry = this.guests.get(guestId);
+    return entry && !entry.contents.isDestroyed() ? entry.contents : undefined;
+  }
+
+  patch(guestId: number, patch: Partial<Pick<HudsonGuestState, 'debugger'>>): void {
+    const entry = this.guests.get(guestId);
+    if (!entry) return;
+    Object.assign(entry.state, patch);
+    this.emit({ type: 'state', guest: snapshot(entry) });
+  }
+
+  hold(guestId: number, reason: string): string {
+    const entry = this.require(guestId);
+    const id = `hold-${nextHold++}`;
+    entry.holds.set(id, reason);
+    this.applyHolds(entry);
+    return id;
+  }
+
+  release(holdId: string): void {
+    for (const entry of this.guests.values()) {
+      if (entry.holds.delete(holdId)) {
+        this.applyHolds(entry);
+        return;
+      }
+    }
+  }
+
+  private applyHolds(entry: GuestEntry): void {
+    entry.state.holds = [...new Set(entry.holds.values())];
+    // Throttled unless something needs the page to keep running at full speed.
+    if (!entry.contents.isDestroyed()) entry.contents.setBackgroundThrottling(entry.holds.size === 0);
+    this.emit({ type: 'state', guest: snapshot(entry) });
+  }
+
+  setVisible(guestId: number, visible: boolean): void {
+    const entry = this.require(guestId);
+    if (entry.state.visible === visible) return;
+    entry.state.visible = visible;
+    runVisibility(entry.contents, visible);
+    this.emit({ type: 'state', guest: snapshot(entry) });
   }
 
   private forget(guestId: number): void {
@@ -243,6 +369,7 @@ class GuestRegistryImpl implements HudsonGuestRegistry {
     // and the listeners would otherwise keep their closures alive.
     for (const { event, fn } of entry.listeners) removeListener(entry.contents, event, fn);
     entry.listeners.length = 0;
+    entry.holds.clear();
     this.guests.delete(guestId);
     this.emit({ type: 'closed', guestId, instanceId: entry.state.instanceId });
   }
@@ -252,12 +379,12 @@ class GuestRegistryImpl implements HudsonGuestRegistry {
   }
 
   list(): HudsonGuestState[] {
-    return [...this.guests.values()].map((g) => ({ ...g.state }));
+    return [...this.guests.values()].map(snapshot);
   }
 
   get(guestId: number): HudsonGuestState | undefined {
     const g = this.guests.get(guestId);
-    return g ? { ...g.state } : undefined;
+    return g ? snapshot(g) : undefined;
   }
 
   listenerCount(guestId: number): number {
@@ -270,6 +397,16 @@ class GuestRegistryImpl implements HudsonGuestRegistry {
     this.hostListeners.length = 0;
     registries.delete(this.host);
   }
+}
+
+function snapshot(entry: GuestEntry): HudsonGuestState {
+  return { ...entry.state, holds: [...entry.state.holds] };
+}
+
+function runVisibility(guest: WebContents, visible: boolean): void {
+  if (guest.isDestroyed()) return;
+  // A page that hasn't loaded yet gets it again at dom-ready.
+  void guest.executeJavaScript(visibilityScript(visible), false).catch(() => {});
 }
 
 function removeListener(contents: WebContents, event: string, fn: (...args: never[]) => void): void {
@@ -288,12 +425,26 @@ function serveGuestChannel(bridge: HudsonBridge): void {
     const registry = registries.get(sender);
     if (!registry) throw new Error('This page has no guests');
     const req = (body ?? {}) as Record<string, unknown>;
-    if (req.op === 'list') return registry.list();
-    if (req.op === 'bind') {
-      if (typeof req.guestId !== 'number' || typeof req.instanceId !== 'string') throw new Error('bind needs guestId and instanceId');
-      return registry.bind(req.guestId, req.instanceId, typeof req.appId === 'string' ? req.appId : undefined);
+    switch (req.op) {
+      case 'list':
+        return registry.list();
+      case 'bind':
+        if (typeof req.guestId !== 'number' || typeof req.instanceId !== 'string') throw new Error('bind needs guestId and instanceId');
+        return registry.bind(req.guestId, req.instanceId, typeof req.appId === 'string' ? req.appId : undefined);
+      case 'visibility':
+        if (typeof req.guestId !== 'number' || typeof req.visible !== 'boolean') throw new Error('visibility needs guestId and visible');
+        registry.setVisible(req.guestId, req.visible);
+        return null;
+      case 'hold':
+        if (typeof req.guestId !== 'number' || typeof req.reason !== 'string' || !req.reason) throw new Error('hold needs guestId and reason');
+        return registry.hold(req.guestId, req.reason);
+      case 'release':
+        if (typeof req.holdId !== 'string') throw new Error('release needs holdId');
+        registry.release(req.holdId);
+        return null;
+      default:
+        throw new Error('Unknown hudson.guests op');
     }
-    throw new Error('Unknown hudson.guests op');
   });
 }
 
@@ -314,4 +465,33 @@ export function installGuests(win: BrowserWindow, bridge: HudsonBridge, options:
 /** The guest registry of a window, if it has guests. */
 export function guestRegistry(win: BrowserWindow): HudsonGuestRegistry | undefined {
   return registries.get(win.webContents);
+}
+
+/** The registry for the window whose page is `host`. */
+export function guestRegistryFor(host: WebContents): HudsonGuestRegistry | undefined {
+  return registries.get(host);
+}
+
+/** Find a guest in any window. */
+export function findGuest(guestId: number): HudsonGuestAttached | undefined {
+  for (const registry of registries.values()) {
+    const entry = registry.guests.get(guestId);
+    if (entry && !entry.contents.isDestroyed()) return { registry, contents: entry.contents, state: entry.state, host: registry.host };
+  }
+  return undefined;
+}
+
+/** Every guest in every window. */
+export function allGuests(): HudsonGuestAttached[] {
+  return [...registries.values()].flatMap((registry) =>
+    [...registry.guests.values()]
+      .filter((entry) => !entry.contents.isDestroyed())
+      .map((entry) => ({ registry, contents: entry.contents, state: entry.state, host: registry.host })),
+  );
+}
+
+/** Hear every guest that attaches, in any window, before it loads. Returns an unsubscribe. */
+export function onGuestAttached(listener: (guest: HudsonGuestAttached) => void): () => void {
+  attachListeners.add(listener);
+  return () => attachListeners.delete(listener);
 }

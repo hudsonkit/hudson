@@ -20,6 +20,15 @@ vi.mock('electron', async () => {
       return this.url;
     }
     send() {}
+    scripts: string[] = [];
+    throttling: boolean[] = [];
+    executeJavaScript(code: string) {
+      this.scripts.push(code);
+      return Promise.resolve(undefined);
+    }
+    setBackgroundThrottling(on: boolean) {
+      this.throttling.push(on);
+    }
     setWindowOpenHandler(handler: (details: { url: string }) => { action: string }) {
       this.openHandler = handler;
     }
@@ -62,6 +71,8 @@ type Contents = EventEmitter & {
   id: number;
   url: string;
   destroyed: boolean;
+  scripts: string[];
+  throttling: boolean[];
   openHandler: ((details: { url: string }) => { action: string }) | null;
   destroy(): void;
 };
@@ -273,6 +284,61 @@ describe('guest registry', () => {
     expect(registry.listenerCount(guest!.id)).toBe(0);
     expect(registry.list()).toEqual([]);
     expect(events.at(-1)).toEqual({ type: 'closed', guestId: guest!.id, instanceId: null });
+  });
+
+  it("gives link policy the guest's own state, so one window can treat its guests differently", () => {
+    const openLinks = vi.fn((url: string, guest?: { partition: string }) =>
+      guest?.partition === 'persist:hudson-browser' ? ('tab' as const) : ('external' as const),
+    );
+    const { host, request, sent } = setup({ openLinks });
+    const browser = attach(host, { partition: 'persist:hudson-browser', src: 'https://example.com' }).guest!;
+    const watch = attach(host, { partition: 'persist:hudson-watch', src: 'https://example.com' }).guest!;
+    request({ op: 'bind', guestId: browser.id, instanceId: 'tab-b', appId: 'browser' });
+    browser.openHandler!({ url: 'https://other.test/' });
+    watch.openHandler!({ url: 'https://other.test/' });
+    expect(sent).toEqual([{ command: 'tabs.open', args: { request: { appId: 'browser', params: { url: 'https://other.test/' } } } }]);
+    expect(fake.openExternal).toEqual(['https://other.test/']);
+    expect(openLinks.mock.calls[0]![1]).toMatchObject({ guestId: browser.id, instanceId: 'tab-b' });
+  });
+
+  it("narrows URLs with the app's test, never widens them past http and https", () => {
+    const { host } = setup({ allowUrl: () => true });
+    const { guest } = attach(host, { partition: 'persist:hudson-a', src: 'https://example.com' });
+    const prevented: string[] = [];
+    guest!.emit('will-navigate', { preventDefault: () => prevented.push('file') }, 'file:///etc/hosts');
+    guest!.emit('will-navigate', { preventDefault: () => prevented.push('https') }, 'https://ok.test');
+    expect(prevented).toEqual(['file']);
+  });
+
+  it('tells a hidden page it is hidden, again after it navigates, and stops when shown', () => {
+    const { host, request, registry } = setup();
+    const { guest } = attach(host, { partition: 'persist:hudson-a', src: 'https://example.com' });
+    request({ op: 'visibility', guestId: guest!.id, visible: false });
+    request({ op: 'visibility', guestId: guest!.id, visible: false });
+    expect(guest!.scripts).toHaveLength(1);
+    expect(guest!.scripts[0]).toContain("get: () => 'hidden'");
+    expect(registry.get(guest!.id)?.visible).toBe(false);
+    guest!.emit('dom-ready');
+    expect(guest!.scripts).toHaveLength(2);
+    request({ op: 'visibility', guestId: guest!.id, visible: true });
+    expect(guest!.scripts[2]).toContain('delete d.visibilityState');
+    guest!.emit('dom-ready');
+    expect(guest!.scripts).toHaveLength(3);
+  });
+
+  it('holds throttling off until the last hold is released', () => {
+    const { host, request, registry } = setup();
+    const { guest } = attach(host, { partition: 'persist:hudson-a', src: 'https://example.com' });
+    const a = request({ op: 'hold', guestId: guest!.id, reason: 'capture' }) as string;
+    const b = request({ op: 'hold', guestId: guest!.id, reason: 'agent:scout' }) as string;
+    expect(registry.get(guest!.id)?.holds).toEqual(['capture', 'agent:scout']);
+    request({ op: 'release', holdId: a });
+    expect(guest!.throttling).toEqual([false, false, false]);
+    request({ op: 'release', holdId: b });
+    request({ op: 'release', holdId: b });
+    expect(guest!.throttling.at(-1)).toBe(true);
+    expect(registry.get(guest!.id)?.holds).toEqual([]);
+    expect(() => request({ op: 'hold', guestId: guest!.id, reason: '' })).toThrow('hold needs');
   });
 
   it('forgets its guests and its own handlers when the window goes', () => {
