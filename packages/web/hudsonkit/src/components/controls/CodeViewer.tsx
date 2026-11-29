@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useRef, useState, useLayoutEffect } from 'react';
-import { createReadOnlyCodeSurface } from '../../editor/code-surface';
+import type { createReadOnlyCodeSurface } from '../../editor/code-surface';
 import type { SourceRange } from '../../editor/subject-store';
 import { Check, Copy, FileCode2 } from '../../icons';
 
@@ -293,13 +293,21 @@ function SelectableCodeViewer({ code, onSelectRanges, ranges = [], revealRanges 
   const host = useRef<HTMLDivElement>(null);
   const surface = useRef<ReturnType<typeof createReadOnlyCodeSurface> | null>(null);
   const select = useRef(onSelectRanges);
+  // CodeMirror is an optional peer: load it only when a selectable viewer
+  // mounts, so importing hudsonkit never requires it.
+  const [ready, setReady] = useState(false);
   useLayoutEffect(() => { select.current = onSelectRanges; }, [onSelectRanges]);
   useLayoutEffect(() => {
-    surface.current = createReadOnlyCodeSurface(host.current!, { text: "", onSelect: ranges => select.current?.(ranges) });
-    return () => { surface.current?.destroy(); surface.current = null; };
+    let cancelled = false;
+    void import('../../editor/code-surface').then(({ createReadOnlyCodeSurface: create }) => {
+      if (cancelled || !host.current) return;
+      surface.current = create(host.current, { text: "", onSelect: ranges => select.current?.(ranges) });
+      setReady(true);
+    });
+    return () => { cancelled = true; surface.current?.destroy(); surface.current = null; };
   }, []);
-  useLayoutEffect(() => { surface.current?.setText(code); }, [code]);
-  useLayoutEffect(() => { surface.current?.highlight(ranges, { scroll: revealRanges }); }, [ranges, revealRanges]);
+  useLayoutEffect(() => { surface.current?.setText(code); }, [code, ready]);
+  useLayoutEffect(() => { surface.current?.highlight(ranges, { scroll: revealRanges }); }, [ranges, revealRanges, ready]);
   return <div data-code-viewer className={className} ref={host} />;
 }
 
