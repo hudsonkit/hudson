@@ -17,6 +17,15 @@ export {
   HUDSON_ELECTRON_GLOBAL,
   HUDSON_ELECTRON_REQUEST,
   HUDSON_ELECTRON_EVENT,
+  HUDSON_GUESTS_CHANNEL,
   hudsonBridgeBootstrapScript,
 } from './bridgeProtocol';
-export type { HudsonBridgeRequest, HudsonBridgeEvent, HudsonBridgeHello, ElectronBridgeGlobal } from './bridgeProtocol';
+export type {
+  HudsonBridgeRequest,
+  HudsonBridgeEvent,
+  HudsonBridgeHello,
+  ElectronBridgeGlobal,
+  HudsonGuestState,
+  HudsonGuestsRequest,
+  HudsonGuestsEvent,
+} from './bridgeProtocol';

@@ -39,7 +39,8 @@
     "build": "tsup",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "example": "electron example/main.mjs"
+    "example": "electron example/main.mjs",
+    "example:guests": "electron example/guests.mjs"
   },
   "dependencies": {
     "hudsonkit": "workspace:*"
