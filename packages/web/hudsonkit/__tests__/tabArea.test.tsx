@@ -344,3 +344,179 @@ describe('useTab outside a TabArea', () => {
     expect(document.title).toBe('Solo window');
   });
 });
+
+// ---------------------------------------------------------------------------
+// HUD-016 step 1: content states, sleep, holdAwake, onSleep.
+// ---------------------------------------------------------------------------
+
+const sleeps: string[] = [];
+
+function SleepyContent() {
+  const tab = useTab();
+  const p = (tab.params ?? {}) as { label?: string; n?: number; hold?: boolean };
+  const [n, setN] = useState(p.n ?? 0);
+  const latest = React.useRef({ n, p });
+  useEffect(() => {
+    latest.current = { n, p };
+  });
+  const { instanceId, onSleep, onClose, setParams, setTitle, holdAwake } = tab;
+  useEffect(() => {
+    mounts.push(instanceId);
+  }, [instanceId]);
+  useEffect(() => setTitle(p.label ?? 'sleepy'), [p.label, setTitle]);
+  useEffect(
+    () =>
+      onSleep(() => {
+        sleeps.push(instanceId);
+        setParams({ ...latest.current.p, n: latest.current.n });
+      }),
+    [instanceId, onSleep, setParams],
+  );
+  useEffect(() => onClose(() => closes.push(instanceId)), [instanceId, onClose]);
+  useEffect(() => (p.hold ? holdAwake('typed text') : undefined), [holdAwake, p.hold]);
+  return (
+    <>
+      <button type="button" onClick={() => setN((c) => c + 1)}>
+        {p.label}:{n}:{tab.state}
+      </button>
+      {p.hold && (
+        <button type="button" onClick={() => setParams({ ...p, hold: false })}>
+          release-{p.label}
+        </button>
+      )}
+    </>
+  );
+}
+
+const sleepyApp = makeApp('sleepy', SleepyContent, { sleeps: true });
+const sleepyHoldApp = makeApp('sleepy-hold', HoldContent, { sleeps: true });
+
+function manualClock() {
+  const c = { t: 0, paused: false, now: () => c.t, pause: () => {}, resume: () => {} };
+  return c;
+}
+
+function renderSleepy(seed: Array<{ appId: string; params?: unknown }>, lifecycle = { warm: 0, idleMs: 1_000, sweepMs: 1_000 }) {
+  const clock = manualClock();
+  const ref = createRef<TabsHandle>();
+  render(
+    <div style={{ width: 1200, height: 800 }}>
+      <TabArea
+        ref={ref}
+        apps={[sleepyApp, sleepyHoldApp, counterApp]}
+        newInstanceId={newInstanceId}
+        initialTabs={seed}
+        lifecycle={lifecycle}
+        lifecycleClock={clock}
+      />
+    </div>,
+  );
+  const sweep = (ms: number) => {
+    clock.t += ms;
+    act(() => {
+      vi.advanceTimersByTime(lifecycle.sweepMs);
+    });
+  };
+  return { ref, clock, sweep };
+}
+
+describe('TabArea sleep (HUD-016)', () => {
+  beforeEach(() => {
+    sleeps.length = 0;
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reports visible and hidden through useTab().state', () => {
+    renderSleepy([
+      { appId: 'sleepy', params: { label: 'a' } },
+      { appId: 'sleepy', params: { label: 'b' } },
+    ]);
+    fireEvent.click(screen.getAllByRole('tab')[1]!);
+    expect(screen.getByText('a:0:hidden')).toBeInTheDocument();
+    expect(screen.getByText('b:0:visible')).toBeInTheDocument();
+  });
+
+  it('sleeps an idle hidden tab, dims it, and wakes it from the params it saved', () => {
+    const { sweep } = renderSleepy([
+      { appId: 'sleepy', params: { label: 'a' } },
+      { appId: 'sleepy', params: { label: 'b' } },
+    ]);
+    fireEvent.click(screen.getByText('a:0:visible'));
+    fireEvent.click(screen.getByText('a:1:visible'));
+    fireEvent.click(screen.getAllByRole('tab')[1]!);
+    expect(screen.getByText('a:2:hidden')).toBeInTheDocument();
+
+    sweep(500);
+    expect(sleeps).toEqual([]);
+    sweep(600);
+    expect(sleeps).toEqual(['sleepy-1']);
+    expect(screen.queryByText(/^a:/)).not.toBeInTheDocument();
+    expect(closes).toEqual([]);
+    const strip = screen.getAllByRole('tab');
+    expect(strip[0]).toHaveAttribute('aria-label', 'a, sleeping');
+    expect(strip[0]).toHaveAttribute('data-tab-sleeping');
+
+    fireEvent.click(strip[0]!);
+    expect(screen.getByText('a:2:visible')).toBeInTheDocument();
+    expect(mounts.filter((id) => id === 'sleepy-1')).toHaveLength(2);
+    expect(screen.getAllByRole('tab')[0]).toHaveAttribute('aria-label', 'a');
+  });
+
+  it('keeps a tab awake while it holds holdAwake, and sleeps it once released', () => {
+    const { ref, sweep } = renderSleepy([
+      { appId: 'sleepy', params: { label: 'a', hold: true } },
+      { appId: 'sleepy', params: { label: 'b' } },
+    ]);
+    fireEvent.click(screen.getAllByRole('tab')[1]!);
+    sweep(5_000);
+    sweep(5_000);
+    expect(sleeps).toEqual([]);
+    expect(screen.getByText('a:0:hidden')).toBeInTheDocument();
+    // Releasing the hold runs the policy at once, without waiting for a sweep.
+    fireEvent.click(screen.getByText('release-a'));
+    expect(sleeps).toEqual(['sleepy-1']);
+    expect(ref.current!.tabs[0]).toMatchObject({ title: 'a', sleeping: true });
+  });
+
+  it('never sleeps a tab that holds work, or one whose app does not opt in', () => {
+    const { ref, sweep } = renderSleepy([
+      { appId: 'counter', params: { label: 'c' } },
+      { appId: 'sleepy-hold' },
+      { appId: 'sleepy', params: { label: 'b' } },
+    ]);
+    fireEvent.click(screen.getAllByRole('tab')[1]!);
+    fireEvent.click(screen.getAllByRole('tab')[2]!);
+    sweep(60_000);
+    sweep(60_000);
+    expect(screen.getByText('c:0:hidden')).toBeInTheDocument();
+    expect(screen.getByText('holding')).toBeInTheDocument();
+    expect(ref.current!.tabs.some((t) => t.sleeping)).toBe(false);
+  });
+
+  it('enforces the cap on hidden mounted tabs', () => {
+    const seed = Array.from({ length: 6 }, (_, i) => ({ appId: 'sleepy', params: { label: `s${i}` } }));
+    const { sweep } = renderSleepy(seed, { warm: 10, idleMs: 10_000_000, sweepMs: 1_000, maxHiddenMounted: 2 } as never);
+    for (let i = 1; i < 6; i += 1) fireEvent.click(screen.getAllByRole('tab')[i]!);
+    sweep(10);
+    const mountedHidden = screen.queryAllByText(/:hidden$/);
+    expect(mountedHidden).toHaveLength(2);
+    expect(sleeps).toEqual(['sleepy-1', 'sleepy-2', 'sleepy-3']);
+  });
+
+  it('runs onClose, not onSleep, when a sleeping tab is closed', () => {
+    const { ref, sweep } = renderSleepy([
+      { appId: 'sleepy', params: { label: 'a' } },
+      { appId: 'sleepy', params: { label: 'b' } },
+    ]);
+    fireEvent.click(screen.getAllByRole('tab')[1]!);
+    sweep(2_000);
+    expect(sleeps).toEqual(['sleepy-1']);
+    act(() => ref.current!.close('sleepy-1'));
+    expect(closes).toEqual([]);
+    expect(sleeps).toEqual(['sleepy-1']);
+    expect(tabNames()).toEqual(['b']);
+  });
+});

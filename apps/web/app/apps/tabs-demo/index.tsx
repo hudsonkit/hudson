@@ -12,12 +12,14 @@
 // - Console: lives in the bottom dock and drives everything through useTabs.
 // - Recorder (recorder.tsx): views an activity owned by a host. Closing its
 //   tab never stops the recording; the status-bar indicator keeps it.
+// - Reader: sleeps (HUD-016). Hidden long enough, it unmounts; it saves its
+//   scroll position in onSleep and wakes from params. "Keep awake" holds it.
 // ---------------------------------------------------------------------------
 import { createElement, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { HudsonApp, HudsonWorkspace, OpenTabRequest, OpenTabPlacement } from 'hudsonkit';
 import { usePersistentState } from 'hudsonkit';
 import { useTab, useTabs } from 'hudsonkit/workspace';
-import { Clock, FileText, Globe, Terminal } from 'hudsonkit/icons';
+import { BookOpen, Clock, FileText, Globe, Terminal } from 'hudsonkit/icons';
 import { recorderApp } from './recorder';
 
 export { demoRecordingHost } from './recorder';
@@ -227,6 +229,90 @@ export const consoleApp: HudsonApp = {
   hooks: { useCommands: noCommands, useStatus: ready },
 };
 
+// --- Reader (HUD-016: sleeps) ------------------------------------------------------
+
+const READER_TEXT = Array.from({ length: 40 }, (_, i) =>
+  `${i + 1}. A hidden tab first stays mounted and unpainted. If its app opts in and nothing holds it, the sleep policy unmounts it after a while; it comes back from its params when shown.`,
+);
+
+function ReaderContent() {
+  const { params, setParams, onSleep, holdAwake, setTitle, state } = useTab();
+  const p = (params ?? {}) as { scrollTop?: number; awake?: boolean; slept?: number };
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // onSleep runs after the tab is hidden (display: none), when scrollTop
+  // reads 0, so track the position while the tab is on screen.
+  const scrollTopRef = useRef(p.scrollTop ?? 0);
+  useEffect(() => setTitle('Reader'), [setTitle]);
+  // Wake where we left off.
+  useEffect(() => {
+    if (scrollRef.current && p.scrollTop) scrollRef.current.scrollTop = p.scrollTop;
+    // Restore once, on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const paramsRef = useRef(p);
+  useEffect(() => {
+    paramsRef.current = p;
+  });
+  useEffect(
+    () =>
+      onSleep(() =>
+        setParams({ ...paramsRef.current, scrollTop: scrollTopRef.current, slept: (paramsRef.current.slept ?? 0) + 1 }),
+      ),
+    [onSleep, setParams],
+  );
+  useEffect(() => (p.awake ? holdAwake('Keep awake is on') : undefined), [holdAwake, p.awake]);
+
+  return (
+    <div className="flex h-full w-full flex-col">
+      <div className="flex shrink-0 items-center gap-3 border-b px-5 py-2 font-mono text-[11px] text-muted-foreground" style={{ borderColor: 'var(--hud-chrome-border, oklch(var(--border) / 0.6))' }}>
+        <span>{p.slept ? `Woke from sleep ×${p.slept}` : 'Never slept'}</span>
+        <span className="text-muted-foreground/60">{state}</span>
+        <label className="ml-auto flex cursor-pointer items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={!!p.awake}
+            onChange={(e) => setParams({ ...p, awake: e.target.checked, scrollTop: scrollTopRef.current })}
+            className="accent-[oklch(var(--accent))]"
+          />
+          Keep awake
+        </label>
+      </div>
+      <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          scrollTopRef.current = e.currentTarget.scrollTop;
+        }}
+        className="min-h-0 flex-1 overflow-auto px-5 py-4"
+      >
+        <p className="mb-4 max-w-[62ch] font-mono text-[11px] leading-relaxed text-muted-foreground">
+          Scroll down, then switch to another tab in this group. After 15 s hidden this tab sleeps: its title dims in
+          the strip. Come back and it remounts at the same scroll position.
+        </p>
+        <ol className="max-w-[62ch] space-y-3 text-[13px] leading-relaxed text-foreground/90">
+          {READER_TEXT.map((line) => (
+            <li key={line.slice(0, 4)}>{line}</li>
+          ))}
+        </ol>
+      </div>
+    </div>
+  );
+}
+
+export const readerApp: HudsonApp = {
+  id: 'tabs-reader',
+  name: 'Reader',
+  mode: 'panel',
+  multiInstance: 'spawnable',
+  icon: createElement(BookOpen, { size: 12 }),
+  tab: { glyph: '§', sleeps: true },
+  Provider: Passthrough,
+  slots: { Content: ReaderContent },
+  hooks: { useCommands: noCommands, useStatus: ready },
+};
+
+/** Short limits so a demo tab falls asleep while you watch. */
+export const tabsDemoLifecycle = { warm: 0, idleMs: 15_000, sweepMs: 5_000 } as const;
+
 // --- shared ---------------------------------------------------------------------------
 
 function DemoButton({ children, onClick, primary }: { children: ReactNode; onClick: () => void; primary?: boolean }) {
@@ -245,7 +331,7 @@ function DemoButton({ children, onClick, primary }: { children: ReactNode; onCli
   );
 }
 
-export const tabsDemoApps = [notesApp, stopwatchApp, previewApp, consoleApp, recorderApp];
+export const tabsDemoApps = [notesApp, stopwatchApp, previewApp, consoleApp, recorderApp, readerApp];
 
 export const tabsDemoWorkspace: HudsonWorkspace = {
   id: 'tabs-demo',
@@ -255,10 +341,11 @@ export const tabsDemoWorkspace: HudsonWorkspace = {
   apps: tabsDemoApps.map((app) => ({ app })),
 };
 
-/** First-run layout: two notes, a stopwatch split right, a preview dock and a console dock. */
+/** First-run layout: two notes and a reader, a stopwatch split right, a preview dock and a console dock. */
 export const tabsDemoInitialTabs: ReadonlyArray<OpenTabRequest & { placement?: OpenTabPlacement }> = [
   { appId: 'tabs-notes' },
   { appId: 'tabs-notes' },
+  { appId: 'tabs-reader' },
   { appId: 'tabs-stopwatch', placement: 'right' },
   { appId: 'tabs-preview', params: { url: '/demo/side-nav' } },
   { appId: 'tabs-console' },
