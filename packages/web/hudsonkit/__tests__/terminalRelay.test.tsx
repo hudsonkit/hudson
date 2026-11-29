@@ -60,6 +60,11 @@ vi.mock('@xterm/xterm', () => {
 
     open() {}
 
+    resize(cols: number, rows: number) {
+      this.cols = cols;
+      this.rows = rows;
+    }
+
     attachCustomKeyEventHandler() {}
 
     onData(cb: (data: string) => void) {
@@ -93,6 +98,10 @@ vi.mock('@xterm/addon-fit', () => {
 
     _attachTerminal(terminal: MockTerminalInstance) {
       this.terminal = terminal;
+    }
+
+    proposeDimensions() {
+      return { ...terminalMock.nextFitSize };
     }
 
     fit() {
@@ -705,5 +714,43 @@ describe('useTerminalRelay flow control', () => {
     expect(MockWebSocket.instances).toHaveLength(0);
     expect(handleRef.current?.status).toBe('error');
     expect(handleRef.current?.error).toBe('Relay service is not running');
+  });
+});
+
+describe('TerminalRelay sizing and weight', () => {
+  it('keeps an observer at the grid the relay accepted', async () => {
+    let dimensionsHandler: ((cols: number, rows: number) => void) | null = null;
+    const onDimensions = vi.fn((cb: ((cols: number, rows: number) => void) | null) => {
+      dimensionsHandler = cb;
+    });
+    const ref = createRef<TerminalRelayRef>();
+    const { relay } = createRelay({ controlMode: 'observe', onDimensions });
+
+    render(<TerminalRelay ref={ref} relay={relay} renderer="dom" />);
+    await waitFor(() => expect(dimensionsHandler).not.toBeNull());
+
+    act(() => dimensionsHandler!(60, 20));
+    const term = terminalMock.instances.at(-1)!;
+    expect([term.cols, term.rows]).toEqual([60, 20]);
+
+    // The container grows, but the observer stays on the accepted grid.
+    terminalMock.nextFitSize = { cols: 140, rows: 50 };
+    let dims: { cols: number; rows: number } | null = null;
+    act(() => {
+      dims = ref.current?.fit() ?? null;
+    });
+    expect(dims).toEqual({ cols: 60, rows: 20 });
+    expect([term.cols, term.rows]).toEqual([60, 20]);
+  });
+
+  it('passes fontWeight to xterm and updates it in place', async () => {
+    const { relay } = createRelay();
+    const { rerender } = render(<TerminalRelay relay={relay} renderer="dom" fontWeight={300} />);
+    await waitFor(() => expect(terminalMock.instances.length).toBeGreaterThan(0));
+    const term = terminalMock.instances.at(-1)!;
+    expect(term.options.fontWeight).toBe(300);
+
+    rerender(<TerminalRelay relay={relay} renderer="dom" />);
+    await waitFor(() => expect(term.options.fontWeight).toBe('normal'));
   });
 });

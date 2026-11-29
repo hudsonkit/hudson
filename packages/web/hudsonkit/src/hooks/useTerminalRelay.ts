@@ -79,6 +79,9 @@ export interface TerminalSessionReadyMessage {
   reconnectToken?: string;
   reconnected?: boolean;
   capabilities?: string[];
+  /** Server-accepted terminal viewport. May be smaller than the requested grid. */
+  cols?: number;
+  rows?: number;
 }
 
 export interface TerminalSessionExpiredMessage {
@@ -98,6 +101,13 @@ export interface TerminalDataMessage {
   seq?: number;
 }
 
+/** The grid the relay accepted, sent when it changes. Observers render at this size. */
+export interface TerminalDimensionsMessage {
+  type: 'terminal:dimensions';
+  cols: number;
+  rows: number;
+}
+
 export interface TerminalSessionExitMessage {
   type: 'session:exit';
   exitCode?: number;
@@ -113,6 +123,7 @@ export type TerminalRelayServerMessage =
   | TerminalSessionExpiredMessage
   | TerminalSessionErrorMessage
   | TerminalDataMessage
+  | TerminalDimensionsMessage
   | TerminalSessionExitMessage
   | TerminalSessionDetachedMessage;
 
@@ -158,6 +169,7 @@ export interface UseTerminalRelayOptions {
 
 export type TerminalRelayOutputAck = () => void;
 export type TerminalRelayOutputHandler = (data: string, ack: TerminalRelayOutputAck) => void;
+export type TerminalRelayDimensionsHandler = (cols: number, rows: number) => void;
 
 interface PendingOutput {
   data: string;
@@ -188,6 +200,8 @@ export interface TerminalRelayHandle {
    * trackers) use `subscribeData` instead.
    */
   onData: (cb: TerminalRelayOutputHandler | null) => void;
+  /** Observe the grid accepted by the relay before its corresponding output is rendered. */
+  onDimensions?: (cb: TerminalRelayDimensionsHandler | null) => void;
   /**
    * Subscribe to incoming PTY data without claiming the primary sink slot.
    * Returns an unsubscribe function. Multiple subscribers allowed; called
@@ -301,6 +315,9 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
   // Additional, non-claiming subscribers (tail previews, activity trackers).
   // We fan out to them on every chunk, after the primary sink.
   const subscribersRef = useRef<Set<(data: string) => void>>(new Set());
+  // The grid the relay last accepted, and who wants to hear about it.
+  const dimensionsCallbackRef = useRef<TerminalRelayDimensionsHandler | null>(null);
+  const remoteDimensionsRef = useRef<{ cols: number; rows: number } | null>(null);
   const maxPendingOutput = flowControl?.maxBufferedBytes ?? 512 * 1024;
 
   const send = useCallback((data: TerminalRelayClientMessage) => {
@@ -363,6 +380,12 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
       }
     }
   }, [ackOutput, maxPendingOutput]);
+
+  const publishDimensions = useCallback((cols: unknown, rows: unknown) => {
+    if (typeof cols !== 'number' || typeof rows !== 'number' || cols <= 0 || rows <= 0) return;
+    remoteDimensionsRef.current = { cols, rows };
+    dimensionsCallbackRef.current?.(cols, rows);
+  }, []);
 
   const closeCurrentSocket = useCallback(() => {
     const ws = wsRef.current;
@@ -495,6 +518,7 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
         const msg = JSON.parse(event.data as string);
         switch (msg.type) {
           case 'session:ready':
+            publishDimensions(msg.cols, msg.rows);
             sessionIdRef.current = msg.sessionId;
             reconnectTokenRef.current = typeof msg.reconnectToken === 'string' ? msg.reconnectToken : null;
             persistSession(msg.sessionId, reconnectTokenRef.current);
@@ -502,6 +526,10 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
             setStatus('connected');
             setError(null);
             setExitCode(null);
+            break;
+
+          case 'terminal:dimensions':
+            publishDimensions(msg.cols, msg.rows);
             break;
 
           case 'session:expired': {
@@ -573,7 +601,7 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
       setStatus('error');
       setError('Could not connect to relay');
     };
-  }, [url, healthUrl, token, sendInitOrReconnect, closeCurrentSocket, send, pushOutput, buildInitMessage, persistSession, clearPendingOutput]);
+  }, [url, healthUrl, token, sendInitOrReconnect, closeCurrentSocket, send, pushOutput, buildInitMessage, persistSession, clearPendingOutput, publishDimensions]);
 
   const sendInput = useCallback((data: string) => {
     if (controlMode === 'observe') return;
@@ -607,6 +635,12 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
         output.ack();
       }
     }
+  }, []);
+
+  const onDimensions = useCallback((cb: TerminalRelayDimensionsHandler | null) => {
+    dimensionsCallbackRef.current = cb;
+    const dimensions = remoteDimensionsRef.current;
+    if (cb && dimensions) cb(dimensions.cols, dimensions.rows);
   }, []);
 
   const subscribeData = useCallback((cb: (data: string) => void) => {
@@ -656,6 +690,7 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
     controlMode,
     setCwd,
     onData,
+    onDimensions,
     subscribeData,
     sendInput,
     sendLine,
