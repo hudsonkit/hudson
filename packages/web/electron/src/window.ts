@@ -25,6 +25,8 @@ export interface HudsonWindowOptions {
   preload?: string;
   /** Window background while the page loads. Match the app's theme to avoid a flash. */
   backgroundColor?: string;
+  /** Show the window without taking focus, for scripted checks that run beside the operator's work. */
+  showInactive?: boolean;
   /** Called for window.open and target=_blank. Return true if handled; otherwise it opens in the system browser. */
   onOpenUrl?: (url: string) => boolean;
   /**
@@ -64,7 +66,7 @@ export function createHudsonWindow(options: HudsonWindowOptions = {}): BrowserWi
 
   options.bridge?.attach(win.webContents);
   if (options.guests && options.bridge) installGuests(win, options.bridge, options.guests);
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => (options.showInactive ? win.showInactive() : win.show()));
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (!options.onOpenUrl?.(url) && /^https?:/i.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
