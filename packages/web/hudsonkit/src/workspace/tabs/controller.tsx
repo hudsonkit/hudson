@@ -129,13 +129,15 @@ interface ControllerState {
   ws: TabWorkspaceState;
   /** Tabs that have rendered at least once (lazy restore, §5). */
   mounted: ReadonlySet<string>;
+  /** Tabs the sleep policy unmounted (HUD-016 §1). Disjoint from `mounted`. */
+  sleeping: ReadonlySet<string>;
   tombstones: ReadonlyMap<string, TombstoneReason>;
   meta: ReadonlyMap<string, TabMeta>;
 }
 
 export interface TabsController {
   ready: boolean;
-  /** Changes whenever a hold is added or released. */
+  /** Changes whenever a work or awake hold is added or released. */
   holdsVersion: number;
   state: ControllerState;
   apps: ReadonlyMap<string, HudsonApp>;
@@ -153,6 +155,8 @@ export interface TabsController {
     setDockSize(dock: TabDock, size: number): void;
     toggleDock(dock: TabDock): void;
     closeNow(instanceId: string): void;
+    /** Run the tabs' onSleep handlers, then unmount them (HUD-016 §4). */
+    sleep(instanceIds: readonly string[]): void;
   };
   tab: {
     instance(instanceId: string): AppInstance | undefined;
@@ -162,6 +166,11 @@ export interface TabsController {
     holdWork(instanceId: string, label: string): () => void;
     onClose(instanceId: string, handler: () => void): () => void;
     holds(instanceId: string): string[];
+    /** Keep the tab mounted while hidden (HUD-016 §4). */
+    holdAwake(instanceId: string, reason: string): () => void;
+    onSleep(instanceId: string, handler: () => void): () => void;
+    /** The tab's holdAwake reasons. */
+    awakeHolds(instanceId: string): string[];
   };
 }
 
@@ -173,17 +182,22 @@ function withMounted(state: ControllerState): ControllerState {
     .map((g) => g.active)
     .filter((id): id is string => !!id);
   if (visibleActive.every((id) => state.mounted.has(id))) return state;
-  return { ...state, mounted: new Set([...state.mounted, ...visibleActive]) };
+  const sleeping = visibleActive.some((id) => state.sleeping.has(id))
+    ? new Set([...state.sleeping].filter((id) => !visibleActive.includes(id)))
+    : state.sleeping;
+  return { ...state, mounted: new Set([...state.mounted, ...visibleActive]), sleeping };
 }
 
 function withoutTab(state: ControllerState, instanceId: string): ControllerState {
   const mounted = new Set(state.mounted);
   mounted.delete(instanceId);
+  const sleeping = new Set(state.sleeping);
+  sleeping.delete(instanceId);
   const meta = new Map(state.meta);
   meta.delete(instanceId);
   const tombstones = new Map(state.tombstones);
   tombstones.delete(instanceId);
-  return { ...state, mounted, meta, tombstones };
+  return { ...state, mounted, sleeping, meta, tombstones };
 }
 
 /** Strip tabs whose app says they don't persist. */
@@ -196,10 +210,35 @@ export function serializableState(ws: TabWorkspaceState, apps: ReadonlyMap<strin
 }
 
 function initialControllerState(newId: NewId): ControllerState {
-  return { ws: emptyTabState(newId), mounted: new Set(), tombstones: new Map(), meta: new Map() };
+  return { ws: emptyTabState(newId), mounted: new Set(), sleeping: new Set(), tombstones: new Map(), meta: new Map() };
 }
 
 const DEFAULT_META: TabMeta = { icon: null, status: null, badge: null };
+
+/** Add a counted, labelled hold; the returned function releases it once. */
+function addHold(holds: Map<string, Map<symbol, string>>, id: string, label: string, changed: () => void): () => void {
+  const token = Symbol(label);
+  const map = holds.get(id) ?? new Map<symbol, string>();
+  map.set(token, label);
+  holds.set(id, map);
+  changed();
+  return () => {
+    const m = holds.get(id);
+    if (m?.delete(token)) {
+      if (m.size === 0) holds.delete(id);
+      changed();
+    }
+  };
+}
+
+function addHandler(handlers: Map<string, Set<() => void>>, id: string, handler: () => void): () => void {
+  const set = handlers.get(id) ?? new Set<() => void>();
+  set.add(handler);
+  handlers.set(id, set);
+  return () => {
+    handlers.get(id)?.delete(handler);
+  };
+}
 
 // --- the hook ------------------------------------------------------------------
 
@@ -238,6 +277,8 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
 
   const holdsRef = useRef(new Map<string, Map<symbol, string>>());
   const closeHandlersRef = useRef(new Map<string, Set<() => void>>());
+  const awakeHoldsRef = useRef(new Map<string, Map<symbol, string>>());
+  const sleepHandlersRef = useRef(new Map<string, Set<() => void>>());
   const [holdsVersion, setHoldsVersion] = useState(0);
 
   /** Apply a change to the controller state; keeps the mounted set current. */
@@ -338,7 +379,10 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
           console.error('[Hudson] tab onClose handler failed:', error);
         }
       });
-      if (holdsRef.current.delete(instanceId)) setHoldsVersion((v) => v + 1);
+      sleepHandlersRef.current.delete(instanceId);
+      const releasedWork = holdsRef.current.delete(instanceId);
+      const releasedAwake = awakeHoldsRef.current.delete(instanceId);
+      if (releasedWork || releasedAwake) setHoldsVersion((v) => v + 1);
 
       const persists = appsRef.current.get(instance.appId)?.tab?.persists !== false;
       update((s) => {
@@ -415,6 +459,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
           active: group.active === instanceId,
           status: meta.status,
           badge: meta.badge,
+          sleeping: state.sleeping.has(instanceId),
         } satisfies TabSummary;
       }),
     );
@@ -424,7 +469,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     return rows.map((r) =>
       (counts.get(r.title)?.size ?? 0) > 1 ? { ...r, detail: apps.get(r.appId)?.name } : r,
     );
-  }, [apps, state.meta, state.ws.instances, state.ws.layout]);
+  }, [apps, state.meta, state.sleeping, state.ws.instances, state.ws.layout]);
 
   const tabsRef = useRef(tabs);
   useIsomorphicLayoutEffect(() => {
@@ -552,29 +597,12 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
           meta.set(id, next);
           return { ...s, meta };
         }),
-      holdWork: (id, label) => {
-        const token = Symbol(label);
-        const map = holdsRef.current.get(id) ?? new Map<symbol, string>();
-        map.set(token, label);
-        holdsRef.current.set(id, map);
-        setHoldsVersion((v) => v + 1);
-        return () => {
-          const m = holdsRef.current.get(id);
-          if (m?.delete(token)) {
-            if (m.size === 0) holdsRef.current.delete(id);
-            setHoldsVersion((v) => v + 1);
-          }
-        };
-      },
-      onClose: (id, handler) => {
-        const set = closeHandlersRef.current.get(id) ?? new Set<() => void>();
-        set.add(handler);
-        closeHandlersRef.current.set(id, set);
-        return () => {
-          closeHandlersRef.current.get(id)?.delete(handler);
-        };
-      },
+      holdWork: (id, label) => addHold(holdsRef.current, id, label, () => setHoldsVersion((v) => v + 1)),
+      onClose: (id, handler) => addHandler(closeHandlersRef.current, id, handler),
       holds: (id) => [...(holdsRef.current.get(id)?.values() ?? [])],
+      holdAwake: (id, reason) => addHold(awakeHoldsRef.current, id, reason, () => setHoldsVersion((v) => v + 1)),
+      onSleep: (id, handler) => addHandler(sleepHandlersRef.current, id, handler),
+      awakeHolds: (id) => [...(awakeHoldsRef.current.get(id)?.values() ?? [])],
     }),
     [update, updateWs],
   );
@@ -609,7 +637,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
         const { newGroupId: gid, newInstanceId: iid, initialTabs: seed } = optsRef.current;
         if (saved) {
           const restored = restoreTabState(saved, appsRef.current, gid);
-          update(() => ({ ws: restored.state, mounted: new Set(), tombstones: restored.tombstones, meta: new Map() }));
+          update(() => ({ ws: restored.state, mounted: new Set(), sleeping: new Set(), tombstones: restored.tombstones, meta: new Map() }));
         } else {
           let ws = emptyTabState(gid);
           for (const t of seed ?? []) {
@@ -674,8 +702,33 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       setDockSize: (dock, size) => updateWs((ws) => ({ ...ws, layout: setDockSize(ws.layout, dock, size) })),
       toggleDock: (dock) => updateWs((ws) => (ws.layout.docks[dock] ? { ...ws, layout: setDockVisible(ws.layout, dock, !ws.layout.docks[dock]!.visible) } : ws)),
       closeNow,
+      sleep: (ids) => {
+        const current = stateRef.current;
+        const targets = ids.filter((id) => current.mounted.has(id));
+        if (targets.length === 0) return;
+        // onSleep runs on sleep only, never on close (§9). A throwing handler doesn't block the sleep.
+        for (const id of targets) {
+          const handlers = [...(sleepHandlersRef.current.get(id) ?? [])];
+          sleepHandlersRef.current.delete(id);
+          for (const h of handlers) {
+            try {
+              h();
+            } catch (error) {
+              console.error('[Hudson] tab onSleep handler failed:', error);
+            }
+          }
+        }
+        update((s) => {
+          const mounted = new Set(s.mounted);
+          const sleeping = new Set(s.sleeping);
+          for (const id of targets) {
+            if (mounted.delete(id)) sleeping.add(id);
+          }
+          return { ...s, mounted, sleeping };
+        });
+      },
     }),
-    [closeNow, moveToLayout, updateWs],
+    [closeNow, moveToLayout, update, updateWs],
   );
 
   const confirmClose = useCallback(() => {
@@ -717,6 +770,8 @@ export interface TabHandle {
   instanceId: string;
   /** On screen right now. A rendering hint only (HUD-015 principle 3). */
   visible: boolean;
+  /** HUD-016 §1. A mounted tab is only ever visible or hidden. */
+  state: 'visible' | 'hidden';
   setTitle(title: string): void;
   /** null restores the app's glyph. */
   setIcon(url: string | null): void;
@@ -731,6 +786,19 @@ export interface TabHandle {
   holdWork(label: string): () => void;
   /** Runs when the tab is closed, and only then. */
   onClose(handler: () => void): () => void;
+  /**
+   * Keep this tab mounted while hidden, e.g. for typed text or a scroll
+   * position you can't store in params. Closing stays safe (HUD-016 §4).
+   * Returns a release function.
+   */
+  holdAwake(reason: string): () => void;
+  /**
+   * Runs before the tab sleeps (unmounts while hidden), and only then. Must be
+   * synchronous. Save view state with setParams here; the tab wakes from params.
+   * The tab is already hidden (display: none), so layout reads such as
+   * scrollTop return 0: record those while the tab is visible.
+   */
+  onSleep(handler: () => void): () => void;
 }
 
 interface TabInstanceValue {
@@ -775,7 +843,9 @@ export function useTab(): TabHandle {
         close: noop,
         holdWork: () => noop,
         onClose: () => noop,
-      } satisfies Omit<TabHandle, 'instanceId' | 'visible' | 'params'>;
+        holdAwake: () => noop,
+        onSleep: () => noop,
+      } satisfies Omit<TabHandle, 'instanceId' | 'visible' | 'state' | 'params'>;
     }
     return {
       setTitle: (title: string) => tab.setTitle(instanceId, title),
@@ -786,9 +856,14 @@ export function useTab(): TabHandle {
       close: () => closeNow(instanceId),
       holdWork: (label: string) => tab.holdWork(instanceId, label),
       onClose: (handler: () => void) => tab.onClose(instanceId, handler),
-    } satisfies Omit<TabHandle, 'instanceId' | 'visible' | 'params'>;
+      holdAwake: (reason: string) => tab.holdAwake(instanceId, reason),
+      onSleep: (handler: () => void) => tab.onSleep(instanceId, handler),
+    } satisfies Omit<TabHandle, 'instanceId' | 'visible' | 'state' | 'params'>;
   }, [closeNow, inTab, instanceId, tab]);
 
-  return useMemo(() => ({ ...actions, instanceId, visible, params }), [actions, instanceId, params, visible]);
+  return useMemo(
+    () => ({ ...actions, instanceId, visible, state: visible ? ('visible' as const) : ('hidden' as const), params }),
+    [actions, instanceId, params, visible],
+  );
 }
 

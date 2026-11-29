@@ -103,6 +103,8 @@ export interface TabSummary {
   active: boolean;
   status: TabStatus | null;
   badge: number | null;
+  /** Unmounted by the sleep policy; wakes when shown (HUD-016 §1). */
+  sleeping: boolean;
 }
 
 /** What ⌘1–⌘9 select. */
@@ -135,6 +137,9 @@ export interface HudsonAppTabConfig {
   defaultSize?: number;
   /** Text glyph for the strip when no icon is set. */
   glyph?: string;
-  /** Unmount when hidden and not holding work (v2). Default false. */
+  /**
+   * Let the sleep policy unmount this tab while it is hidden and has no hold
+   * (HUD-016 §3). It remounts from params when shown. Default false.
+   */
   sleeps?: boolean;
 }

@@ -168,6 +168,8 @@ export type { TabsApi, TabsHandle, TabHandle, TabsController, TabsControllerOpti
 export { useActivities, useActivity, useActivitySender, isLiveActivity, activityStore } from './workspace/tabs/activities';
 export { ActivityIndicator, ActivityControls, summarizeActivities } from './workspace/tabs/ActivityIndicator';
 export type { ActivityIndicatorProps, ActivityControlsProps, ActivityKindLabel } from './workspace/tabs/ActivityIndicator';
+export { planSleep, createAwakeClock, resolveTabLifecycle, DEFAULT_TAB_LIFECYCLE } from './workspace/tabs/lifecycle';
+export type { TabLifecycleOptions, TabContentState, SleepCandidate, AwakeClock } from './workspace/tabs/lifecycle';
 export { createLocalTabStore, createMemoryTabStore, createTabSaver, tabStorageKey } from './workspace/tabs/store';
 export type { TabSaver } from './workspace/tabs/store';
 export { restoreTabState, migrateInstance, resolvePlacement, reopenPlacement } from './workspace/tabs/restore';

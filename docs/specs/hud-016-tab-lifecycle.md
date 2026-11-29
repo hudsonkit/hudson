@@ -1,6 +1,7 @@
 # HUD-016 — Tab lifecycle
 
-Status: draft. Nothing in it is implemented yet. It extends HUD-015 section
+Status: draft. Delivery step 1 (content states and the sleep policy) is
+implemented in `hudsonkit/workspace`; steps 2 to 5 are not. It extends HUD-015 section
 8 ("Hidden tabs and sleeping") and the session-work rules in HUD-015 section
 13.
 
@@ -204,6 +205,14 @@ interface TabHandle {
 Before a tab sleeps, the shell calls its `onSleep` handlers in order, then
 unmounts it. `onSleep` must be synchronous. A handler that throws does not
 block the sleep. The shell logs the error and continues.
+
+A tab sleeps only while hidden, so its panel is already `display: none` when
+`onSleep` runs, and layout reads such as `scrollTop` return 0. An app must
+record those values while the tab is visible (for example, on `scroll`) and
+save the recorded value in `onSleep`.
+
+The warm set counts only tabs that can sleep. A tab whose app does not set
+`sleeps` never takes a warm place, because it would not use it.
 
 The strip shows a sleeping tab with its normal title and icon, dimmed. Its
 badge and status stay, because the app sets them through `useTabs()` or

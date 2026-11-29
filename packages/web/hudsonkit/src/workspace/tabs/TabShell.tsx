@@ -24,6 +24,7 @@ import { ActivityIndicator, type ActivityKindLabel } from './ActivityIndicator';
 import { useTabsController, type TabsHandle } from './controller';
 import { findGroup, visibleGroups } from './layout';
 import { createLocalTabStore } from './store';
+import type { TabLifecycleOptions } from './lifecycle';
 import { TabAreaView } from './TabArea';
 
 export interface TabShellProps {
@@ -45,6 +46,8 @@ export interface TabShellProps {
   activities?: PlatformActivityBridge;
   /** Words for the status-bar activity summary, e.g. `{ playback: 'playing' }`. */
   activityLabels?: Readonly<Record<string, ActivityKindLabel>>;
+  /** Sleep policy for tabs whose app declares `tab.sleeps` (HUD-016 §3). */
+  lifecycle?: TabLifecycleOptions;
   managedTheme?: boolean;
   defaultTheme?: HudsonTheme;
   defaultTemplate?: HudsonTemplate;
@@ -96,6 +99,7 @@ function TabShellInner({
   emptyState,
   activities,
   activityLabels,
+  lifecycle,
   onRuntime,
 }: Omit<TabShellProps, 'managedTheme' | 'defaultTheme' | 'defaultTemplate'> & {
   apps: readonly HudsonApp[];
@@ -288,7 +292,7 @@ function TabShellInner({
       </div>
 
       <main className="relative min-h-0 flex-1">
-        <TabAreaView controller={controller} keyBindings={keyBindings} activities={activities} emptyState={emptyState ?? <EmptyShell apps={apps} onOpen={openApp} />} />
+        <TabAreaView controller={controller} keyBindings={keyBindings} activities={activities} lifecycle={lifecycle} emptyState={emptyState ?? <EmptyShell apps={apps} onOpen={openApp} />} />
       </main>
 
       <div className="relative h-7 shrink-0 border-t" style={{ borderColor: 'var(--hud-chrome-border, oklch(var(--border) / 0.8))' }}>

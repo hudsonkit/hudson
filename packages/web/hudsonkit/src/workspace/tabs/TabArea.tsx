@@ -6,8 +6,9 @@
 // Tab content is rendered in one stable layer, keyed by instanceId and
 // positioned over its group's box. Moving a tab between groups or into a
 // dock therefore never remounts it: a terminal keeps its session and a web
-// guest does not reload. Tabs mount on first view (lazy restore) and then
-// stay mounted while open (v1 never sleeps).
+// guest does not reload. Tabs mount on first view (lazy restore). A hidden
+// tab stays mounted unless its app declares `tab.sleeps` and the HUD-016
+// sleep policy unmounts it; it remounts from params when shown.
 // ---------------------------------------------------------------------------
 import {
   useCallback,
@@ -44,7 +45,9 @@ import {
 } from './controller';
 import { Docks } from './Docks';
 import { dockOf, findGroup, locateTab, mainGroups, visibleGroups, type LayoutPlacement, type SplitEdge } from './layout';
+import type { AwakeClock, TabLifecycleOptions } from './lifecycle';
 import { TabStrip } from './TabStrip';
+import { useTabLifecycle } from './useTabLifecycle';
 
 // --- key bindings ------------------------------------------------------------
 
@@ -77,6 +80,10 @@ export interface TabAreaProps extends Omit<TabsControllerOptions, 'apps'> {
   stripActions?: (groupId: string) => ReactNode;
   /** Width below which one group shows at a time. Default 640. */
   compactBelow?: number;
+  /** Sleep policy for tabs whose app declares `tab.sleeps` (HUD-016 §3). */
+  lifecycle?: TabLifecycleOptions;
+  /** Injected for tests: the awake clock the sleep policy reads. */
+  lifecycleClock?: AwakeClock;
   className?: string;
 }
 
@@ -89,7 +96,10 @@ export function TabArea({ apps, ref, nestProviders = true, ...props }: TabAreaPr
 }
 
 export interface TabAreaViewProps
-  extends Pick<TabAreaProps, 'keyBindings' | 'emptyState' | 'activities' | 'stripActions' | 'compactBelow' | 'className'> {
+  extends Pick<
+    TabAreaProps,
+    'keyBindings' | 'emptyState' | 'activities' | 'stripActions' | 'compactBelow' | 'lifecycle' | 'lifecycleClock' | 'className'
+  > {
   controller: TabsController;
 }
 
@@ -101,6 +111,8 @@ export function TabAreaView({
   activities: activityBridge,
   stripActions,
   compactBelow = 640,
+  lifecycle,
+  lifecycleClock,
   className,
 }: TabAreaViewProps) {
   const platform = usePlatform();
@@ -221,6 +233,19 @@ export function TabAreaView({
   const shownGroups = compact
     ? new Set([focusedGroupId])
     : new Set(visibleGroups(layout).map((g) => g.id));
+
+  // --- sleep policy (HUD-016) ------------------------------------------------------
+  const visibleIds = new Set<string>();
+  for (const id of shownGroups) {
+    const active = findGroup(layout, id)?.active;
+    if (active && state.mounted.has(active)) visibleIds.add(active);
+  }
+  const focusedTab = useCallback(() => {
+    const el = typeof document === 'undefined' ? null : document.activeElement;
+    const panel = el instanceof Element ? el.closest('[data-tab-panel]') : null;
+    return panel && rootRef.current?.contains(panel) ? panel.getAttribute('data-tab-panel') : null;
+  }, []);
+  useTabLifecycle({ controller, visibleIds, options: lifecycle, focusedTab, clock: lifecycleClock });
 
   return (
     <TabsControllerProvider controller={controller}>

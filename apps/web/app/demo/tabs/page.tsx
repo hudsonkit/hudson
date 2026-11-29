@@ -10,7 +10,7 @@
 import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { createElectronAdapter, isElectronHost, PlatformProvider, type PlatformAdapter } from 'hudsonkit';
 import { TabShell } from 'hudsonkit/workspace';
-import { demoRecordingHost, tabsDemoInitialTabs, tabsDemoWorkspace } from '../../apps/tabs-demo';
+import { demoRecordingHost, tabsDemoInitialTabs, tabsDemoLifecycle, tabsDemoWorkspace } from '../../apps/tabs-demo';
 
 const noSubscribe = () => () => {};
 
@@ -29,6 +29,7 @@ export default function TabsDemoPage() {
         initialTabs={tabsDemoInitialTabs}
         activities={demoRecordingHost}
         activityLabels={{ recording: 'recording' }}
+        lifecycle={tabsDemoLifecycle}
       />
     </ElectronWhenHosted>
   );

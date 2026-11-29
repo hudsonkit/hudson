@@ -255,7 +255,15 @@ function TabButton({
   const [failedIcon, setFailedIcon] = useState<string | null>(null);
   const iconFailed = !!icon && failedIcon === icon;
   const dot = statusDot(tab, activity);
-  const label = [tab.title, tab.detail, dot?.label, tab.badge ? `${tab.badge} unread` : null, held ? 'has running work' : null]
+  const sleeping = tab.sleeping && !selected;
+  const label = [
+    tab.title,
+    tab.detail,
+    dot?.label,
+    tab.badge ? `${tab.badge} unread` : null,
+    held ? 'has running work' : null,
+    sleeping ? 'sleeping' : null,
+  ]
     .filter(Boolean)
     .join(', ');
 
@@ -267,6 +275,7 @@ function TabButton({
         data-tab-id={tab.instanceId}
         aria-selected={selected}
         aria-label={label}
+        data-tab-sleeping={sleeping ? '' : undefined}
         tabIndex={selected ? 0 : -1}
         draggable={draggable}
         onClick={onSelect}
@@ -297,7 +306,10 @@ function TabButton({
             className={`pointer-events-none absolute inset-x-0 top-0 h-[2px] ${focusedGroup ? 'bg-accent' : 'bg-muted-foreground/40'}`}
           />
         )}
-        <span aria-hidden className="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[10px] leading-none text-muted-foreground">
+        <span
+          aria-hidden
+          className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[10px] leading-none text-muted-foreground transition-opacity ${sleeping ? 'opacity-50' : ''}`}
+        >
           {icon && !iconFailed ? (
             // eslint-disable-next-line @next/next/no-img-element -- favicons from arbitrary hosts; next/image is not available in the kit
             <img src={icon} alt="" className="h-3.5 w-3.5 rounded-[2px]" onError={() => setFailedIcon(icon)} />
@@ -305,7 +317,8 @@ function TabButton({
             glyph ?? tab.title.slice(0, 1).toUpperCase()
           )}
         </span>
-        <span className="min-w-0 flex-1 truncate">
+        {/* A sleeping tab is dimmed; its status dot and badge stay full strength (HUD-016 §4). */}
+        <span className={`min-w-0 flex-1 truncate transition-opacity ${sleeping ? 'opacity-55' : ''}`}>
           {tab.title}
           {tab.detail && <span className="ml-1.5 text-muted-foreground/70">{tab.detail}</span>}
         </span>
