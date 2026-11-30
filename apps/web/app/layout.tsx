@@ -25,6 +25,7 @@ import {
 } from "@/marketing/theme/defaults";
 import "./globals.css";
 import "@/marketing/styles/site.css";
+import "@/marketing/styles/home.css";
 
 // This layout wraps every route, so each preloaded family is fetched on every
 // page. Only the default landing/workspace families preload; the rest keep

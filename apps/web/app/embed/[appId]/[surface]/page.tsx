@@ -21,7 +21,7 @@
 import type { CSSProperties } from 'react';
 import { consumers, consumerThemeStyle } from '../../registry';
 import { parseAccent, parseWorkspaceIds, resolveEmbedInitialState, type EmbedSearchParams } from '../../initial-state';
-import { getCoreWorkspaces } from '../../../apps/registry';
+import { getEmbedWorkspaces } from '../../embed-workspaces';
 import { EmbedHandshake } from './EmbedHandshake';
 import { EmbedWorkspace } from './EmbedWorkspace';
 import { EmbedVoice } from './EmbedVoice';
@@ -35,7 +35,7 @@ interface EmbedPageProps {
 export default async function EmbedPage({ params, searchParams }: EmbedPageProps) {
   const { appId, surface } = await params;
   const sp = await searchParams;
-  const initialState = resolveEmbedInitialState(sp, consumers, getCoreWorkspaces());
+  const initialState = resolveEmbedInitialState(sp, consumers, getEmbedWorkspaces());
   const ref = initialState.ref;
   const themeStyle = consumerThemeStyle(ref);
 

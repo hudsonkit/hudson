@@ -17,13 +17,13 @@
 
 import { useEffect } from 'react';
 
-const APPS = new Set(['hudson-docs', 'hudson-ai', 'intent-explorer', 'theme-designer', 'code-editor']);
-const COMMANDS = new Set(['shell:auto-layout', 'shell:reset-view', 'view-canvas', 'view-list', 'view-tiles']);
+const APPS = new Set(['tides', 'river-chart', 'hudson-docs', 'hudson-ai', 'intent-explorer', 'theme-designer', 'code-editor']);
+const COMMANDS = new Set(['shell:auto-layout', 'shell:reset-view', 'view-canvas', 'view-list', 'view-tiles', 'tides:next-high', 'tides:next-low', 'tides:play', 'tides:pause', 'tides:units', 'tides:station-albany', 'tides:station-kingston', 'tides:station-battery']);
 
 type Args = Record<string, unknown>;
 
 /** Returns sanitized args for an allowed call, or null to drop it. */
-function allow(name: string, args: Args): Args | null {
+export function allow(name: string, args: Args): Args | null {
   switch (name) {
     case 'set_panel':
       return (args.side === 'left' || args.side === 'right') && typeof args.collapsed === 'boolean'

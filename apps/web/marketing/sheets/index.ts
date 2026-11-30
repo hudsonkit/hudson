@@ -8,6 +8,9 @@ import { Sheet04Surfaces } from './Sheet04Surfaces';
 import { Sheet05Apps } from './Sheet05Apps';
 import { Sheet06Primitives } from './Sheet06Primitives';
 import { Sheet07Quickstart } from './Sheet07Quickstart';
+import { SectionContract } from './SectionContract';
+import { SectionGallery } from './SectionGallery';
+import { SectionStart } from './SectionStart';
 import { SHEET_ORDER, type SheetId } from './order';
 
 export type SheetEntry = {
@@ -26,6 +29,9 @@ const entries: SheetEntry[] = [
   { id: 'apps', label: 'Apps Gallery', Component: Sheet05Apps },
   { id: 'primitives', label: 'Primitives', Component: Sheet06Primitives },
   { id: 'quickstart', label: 'Implementation', Component: Sheet07Quickstart },
+  { id: 'contract', label: 'How it works', Component: SectionContract },
+  { id: 'gallery', label: 'Built on Hudson', Component: SectionGallery },
+  { id: 'start', label: 'Get started', Component: SectionStart },
 ];
 
 // Render in SHEET_ORDER so the numbers on each sheet match its position.
