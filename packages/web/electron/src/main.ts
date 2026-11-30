@@ -8,16 +8,33 @@ export type { HudsonActivityProvider, HudsonBridge, HudsonBridgeOptions, HudsonC
 export { createHudsonWindow, HUDSON_PRELOAD } from './window';
 export type { HudsonWindowOptions } from './window';
 export {
+  allGuests,
   checkGuestAttach,
+  findGuest,
   guestRegistry,
+  guestRegistryFor,
   hardenGuestPreferences,
   installGuests,
   isHudsonPartition,
   isWebUrl,
+  onGuestAttached,
   resolveGuestLink,
   resolveGuestOptions,
+  visibilityScript,
 } from './guests';
-export type { GuestAttachCheck, HudsonGuestLinkAction, HudsonGuestOptions, HudsonGuestRegistry } from './guests';
+export type {
+  GuestAttachCheck,
+  HudsonGuestAttached,
+  HudsonGuestContext,
+  HudsonGuestLinkAction,
+  HudsonGuestOptions,
+  HudsonGuestRegistry,
+} from './guests';
+export { capturePng, installBrowser, isBlockedCdpMethod } from './browser';
+export type { HudsonBrowser, HudsonBrowserOptions, HudsonDebuggerLease } from './browser';
+export { HUDSON_BROWSER_RELAY_VERSION, serveBrowserRelay } from './browser-relay';
+export type { HudsonBrowserRelay, HudsonBrowserRelayInfo, HudsonBrowserRelayOptions } from './browser-relay';
+export { clampGrabPayload, GRAB_BUDGET, looksSecret, stripUrl } from './grab';
 export { hudsonMenuTemplate, installHudsonMenu, TAB_MENU_COMMANDS } from './menu';
 export type { HudsonMenuCommand, HudsonMenuOptions } from './menu';
 export { quitWhenWindowsClose } from './lifecycle';
