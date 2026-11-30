@@ -54,7 +54,7 @@ export const WALKTHROUGH: WalkthroughStep[] = [
     label: 'Windows',
     say: 'Apps open as windows on one shared canvas. Open another, and the canvas re-tiles so every app stays readable.',
     moves: [
-      { at: 1.2, name: 'set_app_state', args: { appId: 'hudson-ai', visible: true } },
+      { at: 1.2, name: 'run_command', args: { commandId: 'tides:play' } },
       { at: 4.2, name: 'set_app_state', args: { appId: 'intent-explorer', visible: true } },
     ],
   },
@@ -63,7 +63,7 @@ export const WALKTHROUGH: WalkthroughStep[] = [
     label: 'Panels',
     say: 'Apps don’t draw their own chrome. They fill slots the shell provides: navigation on the left, an inspector on the right.',
     moves: [
-      { at: 0.4, name: 'set_app_state', args: { appId: 'hudson-docs', focused: true } },
+      { at: 0.4, name: 'set_app_state', args: { appId: 'tides', focused: true } },
       { at: 2.6, name: 'set_panel', args: { side: 'left', collapsed: false } },
       { at: 4.8, name: 'set_panel', args: { side: 'right', collapsed: false } },
     ],
@@ -76,7 +76,7 @@ export const WALKTHROUGH: WalkthroughStep[] = [
       { at: 0.4, name: 'set_panel', args: { side: 'left', collapsed: true } },
       { at: 0.6, name: 'set_panel', args: { side: 'right', collapsed: true } },
       { at: 1.4, name: 'open_command_palette', args: { query: '' } },
-      ...typeQuery('toggle', 2.6),
+      ...typeQuery('tide', 2.6),
     ],
   },
   {
@@ -85,8 +85,8 @@ export const WALKTHROUGH: WalkthroughStep[] = [
     say: 'Agents call those same commands. This walkthrough runs on them too: each move you see is a Hudson action.',
     moves: [
       { at: 0.6, name: 'close_command_palette' },
-      { at: 1.6, name: 'run_command', args: { commandId: 'view-tiles' } },
-      { at: 5.0, name: 'run_command', args: { commandId: 'view-canvas' } },
+      { at: 1.6, name: 'run_command', args: { commandId: 'tides:station-albany' } },
+      { at: 4.6, name: 'run_command', args: { commandId: 'tides:next-high' } },
     ],
   },
   {
@@ -105,7 +105,7 @@ export const WALKTHROUGH: WalkthroughStep[] = [
     moves: [
       { at: 0.6, name: 'set_console', args: { open: false } },
       { at: 1.6, name: 'set_app_state', args: { appId: 'intent-explorer', visible: false } },
-      { at: 2.6, name: 'set_app_state', args: { appId: 'hudson-ai', visible: false } },
+      { at: 2.6, name: 'run_command', args: { commandId: 'tides:station-kingston' } },
     ],
   },
   {
@@ -113,7 +113,7 @@ export const WALKTHROUGH: WalkthroughStep[] = [
     label: 'Yours',
     say: 'That’s Hudson. Your apps bring the work; Hudson gives them a shared workspace.',
     moves: [
-      { at: 0.4, name: 'set_app_state', args: { appId: 'hudson-docs', focused: true } },
+      { at: 0.4, name: 'set_app_state', args: { appId: 'tides', focused: true } },
       { at: 1.2, name: 'set_panel', args: { side: 'right', collapsed: false }, wide: true },
     ],
   },
@@ -125,8 +125,7 @@ export const WALKTHROUGH_RESET: Omit<WalkthroughMove, 'at'>[] = [
   { name: 'set_console', args: { open: false } },
   { name: 'set_panel', args: { side: 'left', collapsed: true } },
   { name: 'set_app_state', args: { appId: 'intent-explorer', visible: false } },
-  { name: 'set_app_state', args: { appId: 'hudson-ai', visible: false } },
-  { name: 'run_command', args: { commandId: 'view-canvas' } },
-  { name: 'set_app_state', args: { appId: 'hudson-docs', focused: true } },
+  { name: 'run_command', args: { commandId: 'tides:station-kingston' } },
+  { name: 'set_app_state', args: { appId: 'tides', focused: true } },
   { name: 'set_panel', args: { side: 'right', collapsed: false }, wide: true },
 ];

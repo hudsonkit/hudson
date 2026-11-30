@@ -1,7 +1,7 @@
 import { Sheet } from '@/marketing/primitives/Sheet';
 import { AppCard, type AppCardData } from './_components/AppCard';
 
-const APPS: AppCardData[] = [
+export const APPS: AppCardData[] = [
   {
     id: 'talkie',
     name: 'Talkie',

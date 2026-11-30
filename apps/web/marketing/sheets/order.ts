@@ -12,19 +12,16 @@ export const ALL_SHEET_IDS = [
   'apps',
   'primitives',
   'quickstart',
+  'contract',
+  'gallery',
+  'start',
 ] as const;
 
 export type SheetId = (typeof ALL_SHEET_IDS)[number];
 
-// Trimmed deck: the hero carries the live workspace, so 'possession' (same
-// embed again), 'plotter', 'voice', and 'primitives' are parked.
-export const SHEET_ORDER: readonly SheetId[] = [
-  'hero',
-  'build-workspace',
-  'surfaces',
-  'apps',
-  'quickstart',
-];
+// The home page. The numbered drafting sheets are parked: the live workspace
+// and the contract demo tell the story the diagrams used to.
+export const SHEET_ORDER: readonly SheetId[] = ['hero', 'contract', 'gallery', 'start'];
 
 const pad = (n: number) => String(n).padStart(2, '0');
 

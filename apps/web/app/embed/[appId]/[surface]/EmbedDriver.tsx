@@ -17,8 +17,8 @@
 
 import { useEffect } from 'react';
 
-const APPS = new Set(['hudson-docs', 'hudson-ai', 'intent-explorer', 'theme-designer', 'code-editor']);
-const COMMANDS = new Set(['shell:auto-layout', 'shell:reset-view', 'view-canvas', 'view-list', 'view-tiles']);
+const APPS = new Set(['tides', 'river-chart', 'hudson-docs', 'hudson-ai', 'intent-explorer', 'theme-designer', 'code-editor']);
+const COMMANDS = new Set(['shell:auto-layout', 'shell:reset-view', 'view-canvas', 'view-list', 'view-tiles', 'tides:next-high', 'tides:next-low', 'tides:play', 'tides:units', 'tides:station-albany', 'tides:station-kingston', 'tides:station-battery']);
 
 type Args = Record<string, unknown>;
 

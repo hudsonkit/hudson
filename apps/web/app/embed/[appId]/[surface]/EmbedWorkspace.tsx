@@ -3,7 +3,7 @@
 import { Suspense, useEffect } from 'react';
 import { ThemeProvider } from 'hudsonkit';
 import { WorkspaceShell, type WorkspaceShellInitialState } from 'hudsonkit/workspace';
-import { coreWorkspaces } from '../../../apps/registry';
+import { embedWorkspaces as available } from '../../embed-workspaces';
 import { hudsonShellEnvironment } from '../../../lib/hudsonShellEnvironment';
 import { EmbedDriver } from './EmbedDriver';
 import { panelsToOpenWhenWide } from '../../initial-state';
@@ -24,8 +24,8 @@ export function EmbedWorkspace({
 }) {
   const ids = [initialState.activeWorkspaceId, ...workspaceIds.filter(id => id !== initialState.activeWorkspaceId)];
   const embedWorkspaces = ids
-    .map(id => coreWorkspaces.find(workspace => workspace.id === id))
-    .filter((workspace): workspace is (typeof coreWorkspaces)[number] => Boolean(workspace));
+    .map(id => available.find(workspace => workspace.id === id))
+    .filter((workspace): workspace is (typeof available)[number] => Boolean(workspace));
 
   usePaintedSignal();
   useOpenPanelsWhenWide();
@@ -38,7 +38,7 @@ export function EmbedWorkspace({
       {accent && <EmbedAccent triplet={accent} />}
       <Suspense fallback={null}>
         <WorkspaceShell
-          workspaces={embedWorkspaces.length > 0 ? embedWorkspaces : coreWorkspaces}
+          workspaces={embedWorkspaces.length > 0 ? embedWorkspaces : available}
           defaultWorkspaceId={initialState.activeWorkspaceId}
           bootMode="none"
           persistSession={false}
@@ -153,6 +153,8 @@ function EmbedAccent({ triplet }: { triplet: string }) {
   --hud-accent-line: oklch(${triplet} / 0.42) !important;
   --hud-nav-live: oklch(${triplet}) !important;
 }
+/* A phone-width frame has room for one workspace: no clipped tabs. */
+@media (max-width: 560px) { [data-workspace-switcher] { display: none !important; } }
 `;
   return <style data-embed-accent>{css}</style>;
 }

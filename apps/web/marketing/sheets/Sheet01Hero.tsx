@@ -5,8 +5,6 @@ import { Check, Copy } from 'hudsonkit/icons';
 import { HudsonEmbed } from '@/marketing/lib/embed';
 import { EmbedFrame } from '@/marketing/primitives/EmbedFrame';
 import { EmbedReveal } from '@/marketing/primitives/EmbedReveal';
-import { LiveDimensions } from '@/marketing/primitives/LiveDimensions';
-import { Sheet } from '@/marketing/primitives/Sheet';
 import { REPOSITORY_URL } from '@/site/seo';
 import { Walkthrough } from '@/marketing/walkthrough/Walkthrough';
 
@@ -67,69 +65,51 @@ export function Sheet01Hero() {
   };
 
   return (
-    <Sheet
-      id="hero"
-      slugTitle="HERO"
-      slugSub="general arrangement"
-      sheetTitle="General Arrangement"
-      style={{ minHeight: '100vh' }}
-      footer={{
-        left: ['LICENSE', 'Apache 2.0'],
-        mid: 'iOS · macOS · Web — Talkie · OpenScout · Linea · Lattices · Vox',
-        right: ['CLIENT', 'open-source'],
-      }}
-    >
-      <div className="hero-intro" style={{ maxWidth: 1100, margin: '0 auto', position: 'relative' }}>
-
-        <h1
-          className="h-display hero-title"
-          style={{ marginBottom: 20, position: 'relative' }}
-          data-cal
-          data-cal-label="hero headline"
-        >
-          Hudson gives apps a shared <span className="boxed">workspace</span>.
+    <section id="hero" className="hk-hero">
+      <div className="hk-wrap hk-hero__intro">
+        <h1 className="hk-display" data-cal data-cal-label="hero headline">
+          Hudson gives apps a shared <em>workspace</em>.
         </h1>
-
-        <p className="subhead" style={{ marginBottom: 28, fontSize: 16 }}>
-          A spatial canvas for your apps on iOS, macOS, and the web. The same primitives everywhere: a terminal, commands, and actions your agents can run.
-        </p>
-
-        <div className="hero-ctas" data-cal data-cal-label="hero CTAs">
-          <button
-            type="button"
-            className="cmd-copy"
-            onClick={handleInstallClick}
-            aria-label={copied ? 'Install command copied to clipboard' : `Copy install command: ${INSTALL_CMD}`}
-          >
-            <span className="cmd-copy__prompt" aria-hidden>$</span>
-            <code className="cmd-copy__text">{INSTALL_CMD}</code>
-            <span className="cmd-copy__action" aria-hidden data-copied={copied || undefined}>
-              {copied ? <Check size={13} /> : <Copy size={13} />}
-              <span>{copied ? 'Copied' : 'Copy'}</span>
-            </span>
-          </button>
-          <a
-            className="gh-star"
-            href={GITHUB_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => window.__hudAudio?.tick?.({ cat: 'ui', gain: 0.08 })}
-          >
-            <GitHubMark />
-            <span>Star on GitHub</span>
-            {stars !== null && stars >= SHOW_STARS_FROM && (
-              <span className="gh-star__count" aria-label={`${stars} stars`}>
-                <StarGlyph />
-                {formatStars(stars)}
+        <div className="hk-hero__aside">
+          <p className="hk-lede">
+            A spatial canvas for your apps on iOS, macOS, and the web. The same primitives everywhere: a terminal, commands, and actions your agents can run.
+          </p>
+          <div className="hero-ctas" data-cal data-cal-label="hero CTAs">
+            <button
+              type="button"
+              className="cmd-copy"
+              onClick={handleInstallClick}
+              aria-label={copied ? 'Install command copied to clipboard' : `Copy install command: ${INSTALL_CMD}`}
+            >
+              <code className="cmd-copy__text">{INSTALL_CMD}</code>
+              <span className="cmd-copy__action" aria-hidden data-copied={copied || undefined}>
+                {copied ? <Check size={13} /> : <Copy size={13} />}
+                <span>{copied ? 'Copied' : 'Copy'}</span>
               </span>
-            )}
-          </a>
+            </button>
+            <a
+              className="gh-star"
+              href={GITHUB_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => window.__hudAudio?.tick?.({ cat: 'ui', gain: 0.08 })}
+            >
+              <GitHubMark />
+              <span>Star on GitHub</span>
+              {stars !== null && stars >= SHOW_STARS_FROM && (
+                <span className="gh-star__count" aria-label={`${stars} stars`}>
+                  <StarGlyph />
+                  {formatStars(stars)}
+                </span>
+              )}
+            </a>
+          </div>
         </div>
+      </div>
 
-        <div className="hero-stage" style={{ marginTop: 48, position: 'relative' }}>
-          <div data-cal data-cal-label="workspace embed">
-          <LiveDimensions label="Fig. 01 · Hudson workspace">
-          <EmbedFrame height="clamp(560px, calc(100svh - 112px), 860px)">
+      <div className="hk-stage">
+        <div data-cal data-cal-label="workspace embed">
+          <EmbedFrame height="clamp(480px, calc(100svh - 250px), 720px)" mobileHeight="clamp(440px, 68svh, 560px)">
             <HudsonEmbed
               src="/embed/hudson/workspace"
               surface="workspace"
@@ -138,30 +118,23 @@ export function Sheet01Hero() {
               workspace="self"
               template="hudson"
               consumerId="hudsonos"
-              expects={{
-                manifestPanel: true,
-                heroPinned: true,
-                inspector: true,
-                buildStrip: true,
-                legend: true,
-              }}
-              title="Hudson workspace · live embed"
+              title="Hudson workspace, running live"
               priority="eager"
+              popout={false}
               collapse={['left', 'right:narrow']}
-              workspaces={['developer-mode', 'document-lab', 'hero-studio']}
+              initialWorkspace="hudson-river"
+              focus="tides"
+              apps={['tides', 'river-chart']}
+              workspaces={['hero-studio', 'document-lab']}
               accent="harbor"
-              apps={['hudson-docs']}
               theme="light"
             />
             <EmbedReveal />
           </EmbedFrame>
-          </LiveDimensions>
-          </div>
-
-          <Walkthrough frameSelector="#hero iframe" />
         </div>
+        <Walkthrough frameSelector="#hero iframe" />
       </div>
-    </Sheet>
+    </section>
   );
 }
 

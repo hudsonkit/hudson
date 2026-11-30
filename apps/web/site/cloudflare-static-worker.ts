@@ -2,7 +2,7 @@ import { isInternalDocPath } from './docs-policy';
 import { loadToolset } from '../app/api/ai/toolsets';
 import { APP_HOST, MARKETING_HOSTS, isNoIndexPath, siteRedirect } from './seo';
 
-const DEFAULT_WORKERS_AI_MODEL = '@cf/meta/llama-3.1-8b-instruct';
+const DEFAULT_WORKERS_AI_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
 // Products vendored into site/out/<name>/ and served at /<name>.
 // Directory + file paths resolve via ASSETS; anything else under the root
 // is a client-side route and falls back to the product's index.html.

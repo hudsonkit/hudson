@@ -63,6 +63,10 @@ export type HudsonEmbedProps = {
   priority?: 'eager' | 'lazy';
   /** Panels to start closed. `'right:narrow'` keeps it closed only on narrow frames. */
   collapse?: Array<'left' | 'right' | 'left:narrow' | 'right:narrow'>;
+  /** Workspace the embed opens on (otherwise the consumer's default). */
+  initialWorkspace?: string;
+  /** App that starts focused. */
+  focus?: string;
   /** Other workspace ids to offer in the embed's switcher. */
   workspaces?: string[];
   /** Named accent preset for the embedded shell (e.g. 'ember'). */
@@ -153,6 +157,8 @@ export function HudsonEmbed({
   themeFrom,
   priority = 'lazy',
   collapse,
+  initialWorkspace,
+  focus,
   workspaces,
   accent,
   apps,
@@ -188,6 +194,8 @@ export function HudsonEmbed({
     else if (!consumerId) url.searchParams.set('theme', 'dark');
     url.searchParams.set('palette', encodedPalette);
     if (collapse?.length) url.searchParams.set('collapse', collapse.join(','));
+    if (initialWorkspace) url.searchParams.set('ws', initialWorkspace);
+    if (focus) url.searchParams.set('focus', focus);
     if (workspaces?.length) url.searchParams.set('workspaces', workspaces.join(','));
     if (accent) url.searchParams.set('accent', accent);
     if (apps?.length) url.searchParams.set('apps', apps.join(','));
