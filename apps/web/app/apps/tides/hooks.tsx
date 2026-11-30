@@ -10,12 +10,14 @@ export function TidesProvider({ children }: { children: ReactNode }) {
 }
 
 export function useTidesCommands(): CommandOption[] {
-  const { nextHigh, nextLow, toggleUnit, togglePlay, selectStation, unit, playing } = useTides();
+  const { nextHigh, nextLow, toggleUnit, play, stop, selectStation, unit } = useTides();
   return useMemo(
     () => [
       { id: 'tides:next-high', label: 'Go to next high tide', action: nextHigh },
       { id: 'tides:next-low', label: 'Go to next low tide', action: nextLow },
-      { id: 'tides:play', label: playing ? 'Pause the day' : 'Play the day', action: togglePlay },
+      // Two commands instead of a toggle: an agent can ask for either state twice.
+      { id: 'tides:play', label: 'Play the day', action: play },
+      { id: 'tides:pause', label: 'Pause the day', action: stop },
       { id: 'tides:units', label: unit === 'ft' ? 'Show meters' : 'Show feet', action: toggleUnit },
       ...STATIONS.map(s => ({
         id: `tides:station-${s.id}`,
@@ -23,7 +25,7 @@ export function useTidesCommands(): CommandOption[] {
         action: () => selectStation(s.id),
       })),
     ],
-    [nextHigh, nextLow, togglePlay, toggleUnit, selectStation, unit, playing],
+    [nextHigh, nextLow, toggleUnit, play, stop, selectStation, unit],
   );
 }
 

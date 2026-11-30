@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { Check, Copy } from 'hudsonkit/icons';
+import { rove } from './_components/rove';
 import { CodeText } from './_components/CodeText';
 
 const STEPS = [
@@ -51,6 +52,11 @@ export function SectionStart() {
   const [copied, setCopied] = useState(false);
   const step = STEPS[active];
 
+  const select = (i: number) => {
+    setActive(i);
+    setCopied(false);
+  };
+
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(step.code);
@@ -80,9 +86,11 @@ export function SectionStart() {
                 id={`start-tab-${s.id}`}
                 aria-controls="start-panel"
                 aria-selected={i === active}
-                onClick={() => {
-                  setActive(i);
-                  setCopied(false);
+                tabIndex={i === active ? 0 : -1}
+                onClick={() => select(i)}
+                onKeyDown={e => {
+                  const next = rove(e, i, STEPS.length, 'vertical');
+                  if (next !== null) select(next);
                 }}
               >
                 <strong>{s.label}</strong>

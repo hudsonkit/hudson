@@ -18,6 +18,8 @@ export interface TidesActions {
   nextLow: () => void;
   toggleUnit: () => void;
   togglePlay: () => void;
+  /** Starts playback, or leaves it running. */
+  play: () => void;
   stop: () => void;
 }
 
@@ -88,6 +90,13 @@ export function createTidesStore(initial: Partial<TidesState> = {}): TidesStore 
     if (state.playing) set({ playing: false });
   };
 
+  const play = () => {
+    if (state.playing) return;
+    halt();
+    set({ playing: true });
+    run();
+  };
+
   return {
     get: () => state,
     subscribe: fn => {
@@ -103,12 +112,8 @@ export function createTidesStore(initial: Partial<TidesState> = {}): TidesStore 
       nextHigh: () => glideTo(nextExtreme(stationById(state.stationId), state.hour, 'high').hour),
       nextLow: () => glideTo(nextExtreme(stationById(state.stationId), state.hour, 'low').hour),
       toggleUnit: () => set({ unit: state.unit === 'ft' ? 'm' : 'ft' }),
-      togglePlay: () => {
-        if (state.playing) return stop();
-        halt();
-        set({ playing: true });
-        run();
-      },
+      togglePlay: () => (state.playing ? stop() : play()),
+      play,
       stop,
     },
   };

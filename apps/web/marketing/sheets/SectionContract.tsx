@@ -7,6 +7,7 @@ import { useTidesCommands } from '@/app/apps/tides/hooks';
 import { formatHeight, formatHour, heightAt } from '@/app/apps/tides/model';
 import { TidesStoreContext, createTidesStore, useTides } from '@/app/apps/tides/store';
 import { Reading, StationList, TidesContent } from '@/app/apps/tides/views';
+import { rove } from './_components/rove';
 import { CodeText } from './_components/CodeText';
 
 type Part = 'left' | 'inspector' | 'commands' | 'status';
@@ -81,6 +82,12 @@ function Contract() {
     const shift = item.getBoundingClientRect().left - list.getBoundingClientRect().left;
     list.scrollTo({ left: list.scrollLeft + shift - (list.clientWidth - item.offsetWidth) / 2 });
   }, [stationId, surface]);
+
+  const cmdRef = useRef<HTMLButtonElement>(null);
+  const closeAndReturn = () => {
+    setPalette(false);
+    cmdRef.current?.focus({ preventScroll: true });
+  };
 
   const run = (id: string) => {
     setLog(l => ({ ...l, calls: [...l.calls, id] }));
@@ -160,6 +167,7 @@ function Contract() {
                   <span className="hk-shell__app">{surface !== 'macos' && <HudsonKitMark size={15} />}Tides</span>
                   <button
                     type="button"
+                    ref={cmdRef}
                     className="hk-shell__cmd"
                     data-off={!on.commands || undefined}
                     disabled={!on.commands}
@@ -179,8 +187,9 @@ function Contract() {
                     <Palette
                       commands={commands}
                       onClose={() => setPalette(false)}
+                      onEscape={closeAndReturn}
                       onRun={id => {
-                        setPalette(false);
+                        closeAndReturn();
                         runOne(id);
                       }}
                     />
@@ -192,8 +201,19 @@ function Contract() {
 
             <div className="hk-surfaces">
               <div className="hk-seg" role="radiogroup" aria-label="Platform">
-                {SURFACES.map(s => (
-                  <button key={s.id} type="button" role="radio" aria-checked={s.id === surface} onClick={() => setSurface(s.id)}>
+                {SURFACES.map((s, i) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={s.id === surface}
+                    tabIndex={s.id === surface ? 0 : -1}
+                    onClick={() => setSurface(s.id)}
+                    onKeyDown={e => {
+                      const next = rove(e, i, SURFACES.length);
+                      if (next !== null) setSurface(SURFACES[next].id);
+                    }}
+                  >
                     {s.label}
                   </button>
                 ))}
@@ -263,7 +283,7 @@ function Status() {
   );
 }
 
-function Palette({ commands, onRun, onClose }: { commands: { id: string; label: string }[]; onRun: (id: string) => void; onClose: () => void }) {
+function Palette({ commands, onRun, onEscape, onClose }: { commands: { id: string; label: string }[]; onRun: (id: string) => void; onEscape: () => void; onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const listId = useId();
@@ -272,21 +292,27 @@ function Palette({ commands, onRun, onClose }: { commands: { id: string; label: 
   const matches = useMemo(() => commands.filter(c => c.label.toLowerCase().includes(query.trim().toLowerCase())), [commands, query]);
   const active = Math.min(index, Math.max(0, matches.length - 1));
 
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
+  // Once per opening. Playback re-renders this every frame and must not pull focus back.
   useEffect(() => {
     input.current?.focus({ preventScroll: true });
     const onDown = (e: PointerEvent) => {
       const target = e.target as Element;
-      if (!root.current?.contains(target) && !target.closest('.hk-shell__cmd')) onClose();
+      if (!root.current?.contains(target) && !target.closest('.hk-shell__cmd')) onCloseRef.current();
     };
     document.addEventListener('pointerdown', onDown);
     return () => document.removeEventListener('pointerdown', onDown);
-  }, [onClose]);
+  }, []);
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'ArrowDown') setIndex(Math.min(matches.length - 1, active + 1));
     else if (e.key === 'ArrowUp') setIndex(Math.max(0, active - 1));
     else if (e.key === 'Enter' && matches[active]) onRun(matches[active].id);
-    else if (e.key === 'Escape') onClose();
+    else if (e.key === 'Escape') onEscape();
     else return;
     e.preventDefault();
   };

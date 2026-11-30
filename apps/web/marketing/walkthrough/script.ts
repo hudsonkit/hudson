@@ -122,6 +122,7 @@ export const WALKTHROUGH: WalkthroughStep[] = [
 /** Moves that return the hero to its starting state (used on stop). */
 export const WALKTHROUGH_RESET: Omit<WalkthroughMove, 'at'>[] = [
   { name: 'close_command_palette' },
+  { name: 'run_command', args: { commandId: 'tides:pause' } },
   { name: 'set_console', args: { open: false } },
   { name: 'set_panel', args: { side: 'left', collapsed: true } },
   { name: 'set_app_state', args: { appId: 'intent-explorer', visible: false } },
