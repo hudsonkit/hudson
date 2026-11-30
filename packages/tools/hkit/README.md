@@ -76,6 +76,30 @@ the output bundle are rejected. Extended attributes are dropped, and a symlink
 inside a resource must be relative and stay inside that resource so the shipped
 app never points back at the build machine.
 
+Apps and embedded helpers may declare `executables`: bare Mach-O command-line
+tools that ship inside the bundle without an app bundle of their own. Each
+entry is a path relative to the config file, or an object:
+
+```json
+{
+  "name": "Scout Desk",
+  "bundleIdentifier": "app.openscout.desk",
+  "executables": [
+    { "path": ".build/release/DeskShareAudit", "name": "desk-share-audit" }
+  ]
+}
+```
+
+Each executable is copied to `Contents/Helpers/<name>` (`name` defaults to the
+file name) with mode `755`. It is signed on its own before the bundle that holds
+it, inside-out, with the same identity, hardened runtime and timestamp as the
+app, an `identifier` that defaults to `<bundleIdentifier>.<name>`, and optional
+`entitlements`. A bundle signature does not sign loose Mach-O files in
+`Contents/Helpers`, so without this step notarization rejects them. Every
+executable is checked before any bundle is assembled: a missing file, a file
+that is not Mach-O, and a name that another executable or a helper app in
+`Contents/Helpers` already uses are rejected.
+
 Use `--local` for smoke builds that skip notarization and allow ad-hoc signing.
 Ad-hoc fallback omits hardened runtime so locally packaged frameworks can load
 without a Developer Team ID; identified release signing retains hardened runtime.
