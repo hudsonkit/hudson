@@ -26,21 +26,27 @@ import {
 import "./globals.css";
 import "@/marketing/styles/site.css";
 
+// This layout wraps every route, so each preloaded family is fetched on every
+// page. Only the default landing/workspace families preload; the rest keep
+// their @font-face rules and load when something actually renders in them.
+
 // ─── Workspace + embed fonts (Hudson product) ────────────────────────────────
 const jetbrainsMono = JetBrains_Mono({
   variable: "--font-jetbrains-mono",
   subsets: ["latin"],
   weight: ["300", "400", "500", "600", "700"],
 });
+// Boot splash / launcher wordmark only; no shipped route boots with a splash.
 const jura = Jura({
   variable: "--font-jura",
+  preload: false,
   subsets: ["latin"],
   display: "swap",
 });
 
 // ─── Marketing fonts (Studio Console picker exposes these) ───────────────────
-const geist = Geist({ subsets: ["latin"], display: "swap", variable: "--font-geist" });
-const geistMono = Geist_Mono({ subsets: ["latin"], display: "swap", variable: "--font-geist-mono" });
+const geist = Geist({ subsets: ["latin"], display: "swap", variable: "--font-geist", preload: false });
+const geistMono = Geist_Mono({ subsets: ["latin"], display: "swap", variable: "--font-geist-mono", preload: false });
 const spaceGrotesk = Space_Grotesk({
   subsets: ["latin"],
   display: "swap",
@@ -57,12 +63,14 @@ const bodoniModa = Bodoni_Moda({
   subsets: ["latin"],
   display: "swap",
   variable: "--font-bodoni-moda",
+  preload: false,
   style: ["normal", "italic"],
 });
 const spectral = Spectral({
   subsets: ["latin"],
   display: "swap",
   variable: "--font-spectral",
+  preload: false,
   style: ["normal", "italic"],
   weight: ["400", "500", "600"],
 });
@@ -70,6 +78,7 @@ const cormorant = Cormorant_Garamond({
   subsets: ["latin"],
   display: "swap",
   variable: "--font-cormorant",
+  preload: false,
   style: ["normal", "italic"],
   weight: ["400", "500", "600"],
 });
@@ -77,12 +86,14 @@ const plexSans = IBM_Plex_Sans({
   subsets: ["latin"],
   display: "swap",
   variable: "--font-plex-sans",
+  preload: false,
   weight: ["300", "400", "500", "600", "700"],
 });
 const plexMono = IBM_Plex_Mono({
   subsets: ["latin"],
   display: "swap",
   variable: "--font-plex-mono",
+  preload: false,
   weight: ["400", "500", "600"],
 });
 
