@@ -12,8 +12,8 @@
 
 import { consumers, resolveConsumer, type ConsumerConfig } from './registry.ts';
 import { buildHtml } from './buildHtml.ts';
+import { fetchStaticEmbedAsset } from './staticAsset.ts';
 
-const STATIC_ASSET_ORIGIN = 'https://app.hudsonkit.com';
 const STATIC_EMBED_ASSET_PATHS = new Set(['/embed/client.js', '/embed/client.css']);
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -118,21 +118,6 @@ function parseEmbedPath(pathname: string): { appId: string; surface: string } | 
   const m = pathname.match(/^\/embed\/([^/]+)\/([^/]+)\/?$/);
   if (!m || !m[1] || !m[2]) return null;
   return { appId: m[1], surface: m[2] };
-}
-
-async function fetchStaticEmbedAsset(request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  const assetUrl = new URL(`${url.pathname}${url.search}`, STATIC_ASSET_ORIGIN);
-  const response = await fetch(new Request(assetUrl, request));
-  const headers = new Headers(response.headers);
-  headers.set('Access-Control-Allow-Origin', '*');
-  headers.set('X-Hudson-Asset-Proxy', '1');
-
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
 }
 
 // ── Main handler ──────────────────────────────────────────────────────────────

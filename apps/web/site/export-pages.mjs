@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -28,6 +29,10 @@ const staticRoutes = [
   'docs',
   'theme-preview',
 ];
+
+// Next serves these from app/ itself, so they are neither in public/ nor in
+// .next/static and have to be copied explicitly.
+const appIcons = ['favicon.ico', 'icon.svg'];
 
 async function copyIfExists(from, to) {
   if (!existsSync(from)) return false;
@@ -130,6 +135,25 @@ export async function writeLLMsFiles(outDir, sourceDir = docsSourceDir) {
   await writeFile(join(outDir, 'llms-full.txt'), fullLines.join('\n'));
 }
 
+export async function copyAppIcons(outDir, appDir = join(root, 'app')) {
+  for (const icon of appIcons) {
+    if (!await copyIfExists(join(appDir, icon), join(outDir, icon))) {
+      throw new Error(`Missing app icon: ${join(appDir, icon)}`);
+    }
+  }
+}
+
+// Labels the embed bundle with the hash of its own bytes. The site and the
+// embed worker deploy separately, so the worker compares this with ?v= before
+// letting a versioned URL be cached for good.
+export async function embedClientHeaders(outDir) {
+  const file = join(outDir, 'embed', 'client.js');
+  if (!existsSync(file)) return [];
+  // Must match the hash in embed-worker/scripts/bundle-client.mjs.
+  const hash = createHash('sha256').update(await readFile(file)).digest('hex').slice(0, 12);
+  return ['/embed/client.js', `  X-Hudson-Embed-Hash: ${hash}`, ''];
+}
+
 async function exportTo(outDir) {
   await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
@@ -142,6 +166,7 @@ async function exportTo(outDir) {
 
   await copyIfExists(join(root, '.next', 'static'), join(outDir, '_next', 'static'));
   await copyIfExists(join(root, 'public'), outDir);
+  await copyAppIcons(outDir);
   await writeSearchFiles(outDir);
 
   await writeFile(
@@ -150,6 +175,7 @@ async function exportTo(outDir) {
       '/_next/static/*',
       '  Cache-Control: public, max-age=31536000, immutable',
       '',
+      ...await embedClientHeaders(outDir),
       '/*',
       '  X-Frame-Options: SAMEORIGIN',
       '',
