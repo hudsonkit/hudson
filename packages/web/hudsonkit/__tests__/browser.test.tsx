@@ -1,7 +1,7 @@
 import React from 'react';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { BrowserView, describeGrab, displayAddress, DUCKDUCKGO_SEARCH, isLocalUrl, normalizeAddress, type HudsonGrabPayload } from '../src/browser';
+import { BrowserView, describeConsoleEntries, describeGrab, displayAddress, DUCKDUCKGO_SEARCH, isLocalUrl, normalizeAddress, type HudsonGrabPayload } from '../src/browser';
 
 // ---------------------------------------------------------------------------
 // hudsonkit/browser: the address bar's rules, a grab as chat text, and the
@@ -88,6 +88,21 @@ describe('describeGrab', () => {
   it('leaves out the HTML on request, and describes a page by its address', () => {
     expect(describeGrab('element', payload, { html: false })).not.toContain('```');
     expect(describeGrab('page', payload)).toBe('Page: Settings (http://localhost:5173/settings)\nViewport: 1200×800');
+  });
+});
+
+describe('describeConsoleEntries', () => {
+  it('formats console errors and warnings with source locations', () => {
+    const text = describeConsoleEntries(
+      { url: 'http://localhost:5173/settings', title: 'Settings' },
+      [
+        { level: 'error', message: 'TypeError: Cannot read properties of undefined', source: 'App.tsx', line: 42, at: 1 },
+        { level: 'warning', message: 'Each child in a list should have a unique key', at: 2 },
+      ],
+    );
+    expect(text).toContain('Console output on Settings (http://localhost:5173/settings)');
+    expect(text).toContain('- [error] TypeError: Cannot read properties of undefined (App.tsx:42)');
+    expect(text).toContain('- [warning] Each child in a list should have a unique key');
   });
 });
 

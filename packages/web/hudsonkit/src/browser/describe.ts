@@ -40,3 +40,27 @@ export function describeGrab(kind: HudsonGrabKind, payload: HudsonGrabPayload, o
   }
   return lines.join('\n');
 }
+
+export interface BrowserConsoleEntry {
+  level: 'error' | 'warning' | 'info' | 'log';
+  message: string;
+  source?: string;
+  line?: number;
+  at: number;
+}
+
+/** Console entries formatted for an agent chat message. */
+export function describeConsoleEntries(
+  page: { url: string; title?: string },
+  entries: readonly BrowserConsoleEntry[],
+  limit = 20,
+): string {
+  const where = page.title ? `${page.title} (${page.url})` : page.url;
+  const shown = entries.slice(-limit);
+  const lines = [`Console output on ${where}`];
+  for (const entry of shown) {
+    const loc = entry.source ? ` (${entry.source}${entry.line ? `:${entry.line}` : ''})` : '';
+    lines.push(`- [${entry.level}] ${entry.message.trim().slice(0, 400)}${loc}`);
+  }
+  return lines.join('\n');
+}

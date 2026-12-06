@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// BrowserView: one web page in a tab, with a browser's toolbar.
+// BrowserView: one web page in a tab, with a dev-ready browser toolbar.
 //
 // The page is a <webview> guest under @hudsonkit/electron's guest policy
 // (HUD-016 §6) in a browser partition (installBrowser). The element never
@@ -7,7 +7,11 @@
 // so a guest isn't destroyed when tabs are reordered, split or docked.
 //
 // What it does for the app:
-// - Address bar, back/forward/reload/stop, a loading line, load errors.
+// - Address bar with port shorthand & omnibox suggestions, back/forward/reload
+//   (Shift+click for hard reload)/stop, loading line, load errors.
+// - DevTools toggle (button + ⌥⌘I), console error/warning pill + popover
+//   (with Copy, DevTools, and optional Send to chat…), find in page (⌘F),
+//   responsive viewport preset (desktop/tablet/mobile), zoom, open external.
 // - Binds its guest to the tab, so links open as tabs of the same app, and
 //   tells main when the tab is shown or hidden (the page's real visibility).
 // - Crash recovery: remounts up to 3 times in 30 s (250 ms, 500 ms, 1 s),
@@ -19,7 +23,19 @@
 // Outside Electron (a plain browser, WKWebView) there's no <webview>; it
 // shows a message instead.
 // ---------------------------------------------------------------------------
-import { createElement, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  createElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 import { usePlatform } from '../platform/PlatformContext';
 import {
   HUDSON_BROWSER_CHANNEL,
@@ -28,11 +44,21 @@ import {
   type HudsonBrowserEvent,
   type HudsonGrabKind,
   type HudsonGrabResult,
+  type HudsonGuestsEvent,
 } from '../platform/bridgeProtocol';
 import { useTab } from '../workspace/tabs/controller';
 import { displayAddress, DUCKDUCKGO_SEARCH, normalizeAddress } from './address';
+import { describeConsoleEntries, type BrowserConsoleEntry } from './describe';
 
 export type BrowserGrab = NonNullable<HudsonGrabResult>;
+
+export type BrowserViewportPreset = 'desktop' | 'tablet' | 'mobile';
+
+export interface BrowserSuggestion {
+  url: string;
+  title?: string;
+  tag?: string;
+}
 
 export interface BrowserViewProps {
   /** The page to show. A new value navigates; the view reports its own navigations with `onNavigate`. */
@@ -43,11 +69,17 @@ export interface BrowserViewProps {
   appId?: string;
   /** Free text in the address bar becomes this search. `null` turns search off. Default DuckDuckGo. */
   search?: ((query: string) => string) | null;
+  /** Recent URLs, active local servers, or agent trace URLs for omnibox autocomplete. */
+  suggestions?: readonly BrowserSuggestion[];
   onNavigate?: (url: string) => void;
   onTitle?: (title: string) => void;
   onFavicon?: (url: string | null) => void;
+  /** Called when a page settles with a URL/title so the app can record history. */
+  onVisit?: (entry: { url: string; title: string }) => void;
   /** Turns on the grab buttons. Gets what the person picked. */
   onGrab?: (grab: BrowserGrab) => void;
+  /** Optional handler for sending captured console output to chat. */
+  onSendConsole?: (entries: readonly BrowserConsoleEntry[], page: { url: string; title: string }) => void;
   /** App actions at the end of the toolbar. */
   actions?: ReactNode;
   /** Overlays above the page (an app's own banner). */
@@ -66,8 +98,16 @@ type WebviewElement = HTMLElement & {
   goBack(): void;
   goForward(): void;
   reload(): void;
+  reloadIgnoringCache?(): void;
   stop(): void;
   focus(): void;
+  openDevTools?(): void;
+  closeDevTools?(): void;
+  isDevToolsOpened?(): boolean;
+  findInPage?(text: string, options?: { forward?: boolean; findNext?: boolean; matchCase?: boolean }): number;
+  stopFindInPage?(action: 'clearSelection' | 'keepSelection' | 'activateSelection'): void;
+  setZoomFactor?(factor: number): void;
+  getZoomFactor?(): number;
 };
 
 type LoadError = { code: number; description: string; url: string };
@@ -75,6 +115,14 @@ type LoadError = { code: number; description: string; url: string };
 const CRASH_WINDOW_MS = 30_000;
 const CRASH_DELAYS = [250, 500, 1000];
 const ERR_ABORTED = -3;
+const MAX_CONSOLE_ENTRIES = 60;
+const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+const VIEWPORT_WIDTHS: Record<BrowserViewportPreset, number | null> = {
+  desktop: null,
+  tablet: 768,
+  mobile: 390,
+};
+const VIEWPORT_ORDER: readonly BrowserViewportPreset[] = ['desktop', 'tablet', 'mobile'];
 
 const color = (token: string, alpha?: number) => (alpha === undefined ? `oklch(var(--${token}))` : `oklch(var(--${token}) / ${alpha})`);
 
@@ -87,8 +135,59 @@ function isElectronWebviewAvailable(): boolean {
   }
 }
 
+function normalizeConsoleLevel(raw: unknown): BrowserConsoleEntry['level'] {
+  if (raw === 3 || raw === 'error') return 'error';
+  if (raw === 2 || raw === 'warning' || raw === 'warn') return 'warning';
+  if (raw === 1 || raw === 'info') return 'info';
+  return 'log';
+}
+
+function shortSource(sourceId: unknown): string | undefined {
+  if (typeof sourceId !== 'string' || !sourceId.trim()) return undefined;
+  try {
+    const u = new URL(sourceId);
+    return u.pathname.split('/').filter(Boolean).pop() || u.host;
+  } catch {
+    return sourceId.split('/').filter(Boolean).pop() || sourceId;
+  }
+}
+
+function filterSuggestions(suggestions: readonly BrowserSuggestion[] | undefined, rawQuery: string, currentUrl: string): BrowserSuggestion[] {
+  if (!suggestions?.length) return [];
+  const terms = rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const seen = new Set<string>();
+  const matches: BrowserSuggestion[] = [];
+  for (const item of suggestions) {
+    if (!item.url || seen.has(item.url)) continue;
+    if (!terms.length && item.url === currentUrl) continue;
+    const hay = `${item.title ?? ''} ${item.url} ${item.tag ?? ''}`.toLowerCase();
+    if (terms.length === 0 || terms.every((t) => hay.includes(t))) {
+      seen.add(item.url);
+      matches.push(item);
+      if (matches.length >= 8) break;
+    }
+  }
+  return matches;
+}
+
 export function BrowserView(props: BrowserViewProps) {
-  const { url, partition, appId, onNavigate, onTitle, onFavicon, onGrab, actions, children, toolbar = true, className, style } = props;
+  const {
+    url,
+    partition,
+    appId,
+    suggestions,
+    onNavigate,
+    onTitle,
+    onFavicon,
+    onVisit,
+    onGrab,
+    onSendConsole,
+    actions,
+    children,
+    toolbar = true,
+    className,
+    style,
+  } = props;
   const search = props.search === undefined ? DUCKDUCKGO_SEARCH : props.search;
   const tab = useTab();
   const platform = usePlatform();
@@ -98,22 +197,41 @@ export function BrowserView(props: BrowserViewProps) {
 
   const viewRef = useRef<WebviewElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
   const [guestId, setGuestId] = useState<number | null>(null);
   const [generation, setGeneration] = useState(0);
   const [current, setCurrent] = useState(url);
+  const [pageTitle, setPageTitle] = useState('');
   const [address, setAddress] = useState<string | null>(null);
+  const [selectedSuggestion, setSelectedSuggestion] = useState(-1);
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState({ back: false, forward: false });
   const [error, setError] = useState<LoadError | null>(null);
   const [crashed, setCrashed] = useState(false);
   const [driver, setDriver] = useState<HudsonBrowserDriver | null>(null);
   const [grabbing, setGrabbing] = useState<HudsonGrabKind | null>(null);
+  const [devtoolsOpen, setDevtoolsOpen] = useState(false);
+  const [pipOpen, setPipOpen] = useState(false);
+  const [viewportPreset, setViewportPreset] = useState<BrowserViewportPreset>('desktop');
+  const [zoom, setZoom] = useState(1);
+  const [consoleEntries, setConsoleEntries] = useState<BrowserConsoleEntry[]>([]);
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [consoleCopied, setConsoleCopied] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findMatches, setFindMatches] = useState<{ active: number; total: number }>({ active: 0, total: 0 });
+
   const crashes = useRef<number[]>([]);
   // The URL the guest is on, so a remount and a parent's echo of onNavigate don't reload it.
   const shown = useRef(url);
-  const latest = useRef({ onNavigate, onTitle, onFavicon });
-  latest.current = { onNavigate, onTitle, onFavicon };
+  const latest = useRef({ onNavigate, onTitle, onFavicon, onVisit });
+  latest.current = { onNavigate, onTitle, onFavicon, onVisit };
   const [supported] = useState(isElectronWebviewAvailable);
+
+  const visibleSuggestions = useMemo(
+    () => (address === null ? [] : filterSuggestions(suggestions, address, current)),
+    [address, current, suggestions],
+  );
 
   // A new `url` from the app navigates, unless it's where the guest already is.
   useEffect(() => {
@@ -130,13 +248,18 @@ export function BrowserView(props: BrowserViewProps) {
     const view = viewRef.current;
     if (!view) return;
     const sync = () => setHistory({ back: view.canGoBack(), forward: view.canGoForward() });
-    const navigated = (event: Event & { url?: string; isMainFrame?: boolean }) => {
+    const navigated = (event: Event & { url?: string; isMainFrame?: boolean }, resetConsole: boolean) => {
       if (event.isMainFrame === false || !event.url) return;
       shown.current = event.url;
       setCurrent(event.url);
       setError(null);
+      if (resetConsole) {
+        setConsoleEntries([]);
+        setConsoleOpen(false);
+      }
       sync();
       latest.current.onNavigate?.(event.url);
+      latest.current.onVisit?.({ url: event.url, title: '' });
     };
     const handlers: Array<[string, (event: never) => void]> = [
       [
@@ -152,10 +275,45 @@ export function BrowserView(props: BrowserViewProps) {
       ],
       ['did-start-loading', () => setLoading(true)],
       ['did-stop-loading', () => (setLoading(false), sync())],
-      ['did-navigate', navigated as never],
-      ['did-navigate-in-page', navigated as never],
-      ['page-title-updated', ((event: Event & { title?: string }) => latest.current.onTitle?.(event.title ?? '')) as never],
+      ['did-navigate', ((e: Event & { url?: string; isMainFrame?: boolean }) => navigated(e, true)) as never],
+      ['did-navigate-in-page', ((e: Event & { url?: string; isMainFrame?: boolean }) => navigated(e, false)) as never],
+      [
+        'page-title-updated',
+        ((event: Event & { title?: string }) => {
+          const nextTitle = event.title ?? '';
+          setPageTitle(nextTitle);
+          latest.current.onTitle?.(nextTitle);
+          if (nextTitle.trim()) latest.current.onVisit?.({ url: shown.current, title: nextTitle.trim() });
+        }) as never,
+      ],
       ['page-favicon-updated', ((event: Event & { favicons?: string[] }) => latest.current.onFavicon?.(event.favicons?.[0] ?? null)) as never],
+      ['devtools-opened', () => setDevtoolsOpen(true)],
+      ['devtools-closed', () => setDevtoolsOpen(false)],
+      [
+        'console-message',
+        ((event: Event & { level?: unknown; message?: string; line?: number; lineNumber?: number; sourceId?: string }) => {
+          const level = normalizeConsoleLevel(event.level);
+          if (level !== 'error' && level !== 'warning') return;
+          const message = String(event.message ?? '').trim();
+          if (!message) return;
+          const entry: BrowserConsoleEntry = {
+            level,
+            message: message.slice(0, 800),
+            source: shortSource(event.sourceId),
+            line: typeof event.line === 'number' ? event.line : typeof event.lineNumber === 'number' ? event.lineNumber : undefined,
+            at: Date.now(),
+          };
+          setConsoleEntries((prev) => [...prev.slice(-(MAX_CONSOLE_ENTRIES - 1)), entry]);
+        }) as never,
+      ],
+      [
+        'found-in-page',
+        ((event: Event & { result?: { activeMatchOrdinal?: number; matches?: number } }) => {
+          const r = event.result;
+          if (!r) return;
+          setFindMatches({ active: r.activeMatchOrdinal ?? 0, total: r.matches ?? 0 });
+        }) as never,
+      ],
       [
         'did-fail-load',
         ((event: Event & { errorCode: number; errorDescription: string; validatedURL: string; isMainFrame: boolean }) => {
@@ -171,6 +329,7 @@ export function BrowserView(props: BrowserViewProps) {
           crashes.current = crashes.current.filter((at) => now - at < CRASH_WINDOW_MS);
           crashes.current.push(now);
           setGuestId(null);
+          setDevtoolsOpen(false);
           setLoading(false);
           const attempt = crashes.current.length;
           if (attempt > CRASH_DELAYS.length) {
@@ -194,6 +353,17 @@ export function BrowserView(props: BrowserViewProps) {
     void guests?.request({ op: 'visibility', guestId, visible: tab.visible }).catch(() => {});
   }, [guestId, guests, tab.visible]);
 
+  // Sync guest DevTools state reported by main (handles right-click Inspect Element too).
+  useEffect(() => {
+    if (guestId === null || !guests) return;
+    return guests.subscribe((body) => {
+      const event = body as HudsonGuestsEvent;
+      if (event?.type === 'state' && event.guest.guestId === guestId) {
+        setDevtoolsOpen(Boolean(event.guest.devtools));
+      }
+    });
+  }, [guestId, guests]);
+
   // Who drives the page, and keep the tab awake while someone does.
   useEffect(() => {
     if (guestId === null || !browser) return;
@@ -201,6 +371,7 @@ export function BrowserView(props: BrowserViewProps) {
     const stop = browser.subscribe((body) => {
       const event = body as HudsonBrowserEvent;
       if (event?.type === 'driver' && event.guestId === guestId) setDriver(event.driver);
+      if (event?.type === 'pip' && event.guestId === guestId) setPipOpen(Boolean(event.open));
     });
     void browser
       .request({ op: 'drivers' })
@@ -223,6 +394,7 @@ export function BrowserView(props: BrowserViewProps) {
     (next: string) => {
       const view = viewRef.current;
       setAddress(null);
+      setSelectedSuggestion(-1);
       setError(null);
       setCrashed(false);
       shown.current = next;
@@ -236,23 +408,155 @@ export function BrowserView(props: BrowserViewProps) {
     [crashed],
   );
 
+  const toggleDevTools = useCallback(() => {
+    if (guestId !== null && browser) {
+      void browser
+        .request({ op: 'devtools.toggle', guestId })
+        .then((open) => {
+          if (typeof open === 'boolean') setDevtoolsOpen(open);
+        })
+        .catch(() => {});
+      return;
+    }
+    const view = viewRef.current;
+    if (!view) return;
+    if (view.isDevToolsOpened?.()) view.closeDevTools?.();
+    else view.openDevTools?.();
+  }, [browser, guestId]);
+
+  const applyZoom = useCallback((nextFactor: number) => {
+    const clamped = Math.max(0.5, Math.min(2, Number(nextFactor.toFixed(2))));
+    try {
+      viewRef.current?.setZoomFactor?.(clamped);
+    } catch {}
+    setZoom(clamped);
+  }, []);
+
+  const stepZoom = useCallback(
+    (delta: 1 | -1) => {
+      const currentIdx = ZOOM_STEPS.findIndex((s) => s >= zoom - 0.01);
+      const base = currentIdx === -1 ? ZOOM_STEPS.indexOf(1) : currentIdx;
+      const next = ZOOM_STEPS[Math.max(0, Math.min(ZOOM_STEPS.length - 1, base + delta))] ?? 1;
+      applyZoom(next);
+    },
+    [applyZoom, zoom],
+  );
+
+  const focusAddress = useCallback(() => {
+    setAddress(current);
+    setSelectedSuggestion(-1);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    });
+  }, [current]);
+
+  const openFind = useCallback(() => {
+    setFindOpen(true);
+    requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  }, []);
+
+  const closeFind = useCallback(() => {
+    setFindOpen(false);
+    setFindMatches({ active: 0, total: 0 });
+    try {
+      viewRef.current?.stopFindInPage?.('clearSelection');
+    } catch {}
+  }, []);
+
+  const runFind = useCallback((text: string, forward = true, findNext = false) => {
+    const view = viewRef.current;
+    if (!view?.findInPage) return;
+    if (!text) {
+      setFindMatches({ active: 0, total: 0 });
+      view.stopFindInPage?.('clearSelection');
+      return;
+    }
+    try {
+      view.findInPage(text, { forward, findNext });
+    } catch {}
+  }, []);
+
+  const reload = useCallback(
+    (hard = false) => {
+      if (crashed || error) navigate(current);
+      else if (loading) viewRef.current?.stop();
+      else if (hard && viewRef.current?.reloadIgnoringCache) viewRef.current.reloadIgnoringCache();
+      else viewRef.current?.reload();
+    },
+    [crashed, current, error, loading, navigate],
+  );
+
+  // Native menu accelerators arrive here even while the <webview> guest has focus.
+  useEffect(() => {
+    if (!tab.visible || !platform.commands) return;
+    return platform.commands.subscribe((command) => {
+      switch (command) {
+        case 'browser.devtools':
+          toggleDevTools();
+          break;
+        case 'browser.address':
+          focusAddress();
+          break;
+        case 'browser.find':
+          openFind();
+          break;
+        case 'browser.reload':
+          reload(false);
+          break;
+        case 'browser.hardReload':
+          reload(true);
+          break;
+        case 'browser.zoomIn':
+          stepZoom(1);
+          break;
+        case 'browser.zoomOut':
+          stepZoom(-1);
+          break;
+        case 'browser.zoomReset':
+          applyZoom(1);
+          break;
+      }
+    });
+  }, [applyZoom, focusAddress, openFind, platform.commands, reload, stepZoom, tab.visible, toggleDevTools]);
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (selectedSuggestion >= 0 && visibleSuggestions[selectedSuggestion]) {
+      navigate(visibleSuggestions[selectedSuggestion].url);
+      inputRef.current?.blur();
+      return;
+    }
     const next = normalizeAddress(address ?? '', search);
-    if (next) navigate(next);
+    if (next) {
+      navigate(next);
+      inputRef.current?.blur();
+    }
   };
 
   const onAddressKey = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {
       setAddress(null);
+      setSelectedSuggestion(-1);
       inputRef.current?.blur();
+      return;
+    }
+    if (event.key === 'ArrowDown' && visibleSuggestions.length > 0) {
+      event.preventDefault();
+      setSelectedSuggestion((i) => (i + 1) % visibleSuggestions.length);
+      return;
+    }
+    if (event.key === 'ArrowUp' && visibleSuggestions.length > 0) {
+      event.preventDefault();
+      setSelectedSuggestion((i) => (i <= 0 ? visibleSuggestions.length - 1 : i - 1));
     }
   };
 
-  const reload = () => {
-    if (crashed || error) navigate(current);
-    else if (loading) viewRef.current?.stop();
-    else viewRef.current?.reload();
+  const onReloadClick = (event: MouseEvent<HTMLButtonElement>) => {
+    reload(event.shiftKey);
   };
 
   const grab = async (kind: HudsonGrabKind) => {
@@ -276,6 +580,47 @@ export function BrowserView(props: BrowserViewProps) {
     if (guestId !== null) void browser?.request({ op: 'takeover', guestId }).catch(() => {});
   };
 
+  const togglePip = () => {
+    if (guestId === null || !browser) return;
+    void browser
+      .request({ op: 'pip.toggle', guestId })
+      .then((open) => {
+        if (typeof open === 'boolean') setPipOpen(open);
+      })
+      .catch(() => {});
+  };
+
+  const openExternal = () => {
+    if (browser) {
+      void browser.request({ op: 'openExternal', url: current }).catch(() => {});
+    } else if (typeof window !== 'undefined') {
+      window.open(current, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const cycleViewport = () => {
+    const nextIndex = (VIEWPORT_ORDER.indexOf(viewportPreset) + 1) % VIEWPORT_ORDER.length;
+    setViewportPreset(VIEWPORT_ORDER[nextIndex] ?? 'desktop');
+  };
+
+  const errorCount = consoleEntries.filter((e) => e.level === 'error').length;
+  const warningCount = consoleEntries.filter((e) => e.level === 'warning').length;
+  const viewportWidth = VIEWPORT_WIDTHS[viewportPreset];
+
+  const copyConsole = () => {
+    const text = describeConsoleEntries({ url: current, title: pageTitle }, consoleEntries);
+    void navigator.clipboard?.writeText(text).then(() => {
+      setConsoleCopied(true);
+      window.setTimeout(() => setConsoleCopied(false), 1200);
+    });
+  };
+
+  const sendConsole = () => {
+    if (!onSendConsole || consoleEntries.length === 0) return;
+    onSendConsole(consoleEntries, { url: current, title: pageTitle });
+    setConsoleOpen(false);
+  };
+
   if (!supported) {
     return (
       <div className={className} style={{ ...fill, ...centered, ...style }}>
@@ -285,65 +630,192 @@ export function BrowserView(props: BrowserViewProps) {
   }
 
   return (
-    <div className={className} style={{ ...fill, display: 'flex', flexDirection: 'column', background: color('background'), ...style }} data-hudson-browser="">
+    <div
+      className={className}
+      style={{ ...fill, display: 'flex', flexDirection: 'column', background: color('background'), ...style }}
+      data-hudson-browser=""
+    >
       {toolbar ? (
-        <form onSubmit={submit} style={bar}>
-          <ToolButton label="Back" disabled={!history.back} onClick={() => viewRef.current?.goBack()}>
-            <path d="M10 3 5 8l5 5" />
-          </ToolButton>
-          <ToolButton label="Forward" disabled={!history.forward} onClick={() => viewRef.current?.goForward()}>
-            <path d="m6 3 5 5-5 5" />
-          </ToolButton>
-          <ToolButton label={loading ? 'Stop' : 'Reload'} onClick={reload}>
-            {loading ? <path d="m4 4 8 8M12 4l-8 8" /> : <path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5" />}
-          </ToolButton>
-          <input
-            ref={inputRef}
-            aria-label="Address"
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            value={address ?? displayAddress(current)}
-            onFocus={(e) => {
-              setAddress(current);
-              requestAnimationFrame(() => e.target.select());
-            }}
-            onBlur={() => setAddress(null)}
-            onChange={(e) => setAddress(e.target.value)}
-            onKeyDown={onAddressKey}
-            style={addressInput}
-          />
-          {onGrab ? (
-            <>
-              <ToolButton label={grabbing === 'element' ? 'Cancel pick' : 'Pick an element'} active={grabbing === 'element'} disabled={guestId === null} onClick={() => void grab('element')}>
-                <path d="M3 3l4.5 10 1.5-4 4-1.5z" />
-              </ToolButton>
-              <ToolButton label={grabbing === 'region' ? 'Cancel area' : 'Capture an area'} active={grabbing === 'region'} disabled={guestId === null} onClick={() => void grab('region')}>
-                <path d="M2.5 5V2.5H5M11 2.5h2.5V5M13.5 11v2.5H11M5 13.5H2.5V11" />
-              </ToolButton>
-              <ToolButton label="Capture the page" disabled={guestId === null || !!grabbing} onClick={() => void grab('page')}>
-                <path d="M2.5 4.5h2l1-1.5h5l1 1.5h2v8h-11z" />
-                <circle cx="8" cy="8.5" r="2.25" />
-              </ToolButton>
-            </>
+        <div style={{ position: 'relative', flex: '0 0 auto' }}>
+          <form onSubmit={submit} style={bar}>
+            <ToolButton label="Back" disabled={!history.back} onClick={() => viewRef.current?.goBack()}>
+              <path d="M10 3 5 8l5 5" />
+            </ToolButton>
+            <ToolButton label="Forward" disabled={!history.forward} onClick={() => viewRef.current?.goForward()}>
+              <path d="m6 3 5 5-5 5" />
+            </ToolButton>
+            <ToolButton label={loading ? 'Stop' : 'Reload (Shift-click for hard reload)'} onClick={onReloadClick}>
+              {loading ? <path d="m4 4 8 8M12 4l-8 8" /> : <path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5" />}
+            </ToolButton>
+            <input
+              ref={inputRef}
+              aria-label="Address"
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              value={address ?? displayAddress(current)}
+              onFocus={(e) => {
+                setAddress(current);
+                setSelectedSuggestion(-1);
+                requestAnimationFrame(() => e.target.select());
+              }}
+              onBlur={() => {
+                setAddress(null);
+                setSelectedSuggestion(-1);
+              }}
+              onChange={(e) => {
+                setAddress(e.target.value);
+                setSelectedSuggestion(-1);
+              }}
+              onKeyDown={onAddressKey}
+              style={addressInput}
+            />
+            {zoom !== 1 ? (
+              <button
+                type="button"
+                title="Reset zoom (⌘0)"
+                onClick={() => applyZoom(1)}
+                style={pillButton}
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+            ) : null}
+            {consoleEntries.length > 0 ? (
+              <button
+                type="button"
+                title={errorCount > 0 ? `${errorCount} console error${errorCount === 1 ? '' : 's'}` : `${warningCount} console warning${warningCount === 1 ? '' : 's'}`}
+                aria-pressed={consoleOpen || undefined}
+                onClick={() => setConsoleOpen((open) => !open)}
+                style={{
+                  ...pillButton,
+                  color: errorCount > 0 ? color('destructive') : color('foreground'),
+                  borderColor: errorCount > 0 ? color('destructive', 0.35) : color('border'),
+                  background: consoleOpen ? color('muted') : errorCount > 0 ? color('destructive', 0.1) : color('muted', 0.5),
+                }}
+              >
+                <span
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: 3,
+                    background: errorCount > 0 ? color('destructive') : color('primary'),
+                  }}
+                />
+                {errorCount > 0 ? errorCount : warningCount}
+              </button>
+            ) : null}
+            {onGrab ? (
+              <>
+                <ToolButton label={grabbing === 'element' ? 'Cancel pick' : 'Pick an element'} active={grabbing === 'element'} disabled={guestId === null} onClick={() => void grab('element')}>
+                  <path d="M3 3l4.5 10 1.5-4 4-1.5z" />
+                </ToolButton>
+                <ToolButton label={grabbing === 'region' ? 'Cancel area' : 'Capture an area'} active={grabbing === 'region'} disabled={guestId === null} onClick={() => void grab('region')}>
+                  <path d="M2.5 5V2.5H5M11 2.5h2.5V5M13.5 11v2.5H11M5 13.5H2.5V11" />
+                </ToolButton>
+                <ToolButton label="Capture the page" disabled={guestId === null || !!grabbing} onClick={() => void grab('page')}>
+                  <path d="M2.5 4.5h2l1-1.5h5l1 1.5h2v8h-11z" />
+                  <circle cx="8" cy="8.5" r="2.25" />
+                </ToolButton>
+              </>
+            ) : null}
+            <ToolButton
+              label={`Viewport: ${viewportPreset}${viewportWidth ? ` (${viewportWidth}px)` : ' (full)'}`}
+              active={viewportPreset !== 'desktop'}
+              onClick={cycleViewport}
+            >
+              {viewportPreset === 'mobile' ? (
+                <>
+                  <rect x="4.5" y="2" width="7" height="12" rx="1.2" />
+                  <path d="M7 12h2" />
+                </>
+              ) : viewportPreset === 'tablet' ? (
+                <>
+                  <rect x="3" y="2.5" width="10" height="11" rx="1.2" />
+                  <path d="M7 11.5h2" />
+                </>
+              ) : (
+                <>
+                  <rect x="2" y="3" width="12" height="8.5" rx="1.2" />
+                  <path d="M5.5 13.5h5M8 11.5v2" />
+                </>
+              )}
+            </ToolButton>
+            <ToolButton label={pipOpen ? 'Close Picture-in-Picture' : 'Picture-in-Picture preview'} active={pipOpen} disabled={guestId === null} onClick={togglePip}>
+              <rect x="2" y="3" width="12" height="10" rx="1.3" />
+              <rect x="7.5" y="7" width="5" height="4" rx="0.7" fill="currentColor" stroke="none" />
+            </ToolButton>
+            <ToolButton label={devtoolsOpen ? 'Close DevTools (⌥⌘I)' : 'Open DevTools (⌥⌘I)'} active={devtoolsOpen} disabled={guestId === null} onClick={toggleDevTools}>
+              <path d="M5.5 5 2.5 8l3 3M10.5 5l3 3-3 3M9 3.5l-2 9" />
+            </ToolButton>
+            <ToolButton label="Open in default browser" onClick={openExternal}>
+              <path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9v3.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1H7" />
+            </ToolButton>
+            {actions}
+          </form>
+          {visibleSuggestions.length > 0 ? (
+            <div role="listbox" aria-label="Suggestions" style={suggestionBox}>
+              {visibleSuggestions.map((item, idx) => (
+                <button
+                  key={item.url}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === selectedSuggestion}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    navigate(item.url);
+                    inputRef.current?.blur();
+                  }}
+                  style={{
+                    ...suggestionRow,
+                    background: idx === selectedSuggestion ? color('muted') : 'transparent',
+                  }}
+                >
+                  <span style={suggestionTitle}>{item.title?.trim() || displayAddress(item.url)}</span>
+                  <span style={suggestionUrl}>{displayAddress(item.url)}</span>
+                  {item.tag ? <span style={suggestionTag}>{item.tag}</span> : null}
+                </button>
+              ))}
+            </div>
           ) : null}
-          {actions}
-        </form>
+        </div>
       ) : null}
-      <div style={{ position: 'relative', flex: 1, minHeight: 0 }}>
+      <div
+        style={{
+          position: 'relative',
+          flex: 1,
+          minHeight: 0,
+          display: 'flex',
+          justifyContent: 'center',
+          background: viewportWidth ? color('muted', 0.35) : color('background'),
+        }}
+      >
         {loading ? <div style={loadingLine} aria-hidden /> : null}
-        {crashed ? null : (
-          // <webview> isn't in React's JSX types. partition must be set before
-          // the element attaches, which is when Electron reads it.
-          createElement('webview', {
-            key: generation,
-            ref: viewRef,
-            partition,
-            src: shown.current,
-            allowpopups: 'true',
-            style: { position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'flex', background: 'white' },
-          })
-        )}
+        <div
+          style={{
+            position: 'relative',
+            flex: viewportWidth ? '0 0 auto' : 1,
+            width: viewportWidth ? `min(100%, ${viewportWidth}px)` : '100%',
+            height: '100%',
+            minWidth: 0,
+            minHeight: 0,
+            borderLeft: viewportWidth ? `1px solid ${color('border')}` : undefined,
+            borderRight: viewportWidth ? `1px solid ${color('border')}` : undefined,
+            background: 'white',
+          }}
+        >
+          {crashed ? null : (
+            // <webview> isn't in React's JSX types. partition must be set before
+            // the element attaches, which is when Electron reads it.
+            createElement('webview', {
+              key: generation,
+              ref: viewRef,
+              partition,
+              src: shown.current,
+              allowpopups: 'true',
+              style: { position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'flex', background: 'white' },
+            })
+          )}
+        </div>
         {crashed ? (
           <Notice title="This page crashed" detail={displayAddress(current)} action="Reload" onAction={() => navigate(current)} />
         ) : error ? (
@@ -358,13 +830,118 @@ export function BrowserView(props: BrowserViewProps) {
             </button>
           </div>
         ) : null}
+        {findOpen ? (
+          <div role="search" aria-label="Find in page" style={findBar}>
+            <input
+              ref={findInputRef}
+              value={findQuery}
+              placeholder="Find in page"
+              aria-label="Find in page"
+              onChange={(e) => {
+                const next = e.target.value;
+                setFindQuery(next);
+                runFind(next, true, false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  closeFind();
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  runFind(findQuery, !e.shiftKey, true);
+                }
+              }}
+              style={findInput}
+            />
+            {findQuery ? (
+              <span style={{ fontSize: 11, color: color('muted-foreground'), fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                {findMatches.total > 0 ? `${findMatches.active}/${findMatches.total}` : '0/0'}
+              </span>
+            ) : null}
+            <ToolButton label="Previous match" disabled={!findQuery} onClick={() => runFind(findQuery, false, true)}>
+              <path d="m4 10 4-4 4 4" />
+            </ToolButton>
+            <ToolButton label="Next match" disabled={!findQuery} onClick={() => runFind(findQuery, true, true)}>
+              <path d="m4 6 4 4 4-4" />
+            </ToolButton>
+            <ToolButton label="Close find" onClick={closeFind}>
+              <path d="m4.5 4.5 7 7M11.5 4.5l-7 7" />
+            </ToolButton>
+          </div>
+        ) : null}
+        {consoleOpen && consoleEntries.length > 0 ? (
+          <div role="dialog" aria-label="Page console messages" style={consoleCard}>
+            <div style={consoleHeader}>
+              <span style={{ fontWeight: 600, fontSize: 12, color: color('foreground') }}>
+                Console ({errorCount} error{errorCount === 1 ? '' : 's'}
+                {warningCount > 0 ? `, ${warningCount} warning${warningCount === 1 ? '' : 's'}` : ''})
+              </span>
+              <div style={{ display: 'flex', gap: 4 }}>
+                {onSendConsole ? (
+                  <button type="button" onClick={sendConsole} style={primaryTextButton}>
+                    Send to chat…
+                  </button>
+                ) : null}
+                <button type="button" onClick={copyConsole} style={textButton}>
+                  {consoleCopied ? 'Copied' : 'Copy'}
+                </button>
+                <button type="button" onClick={toggleDevTools} style={textButton}>
+                  DevTools
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConsoleEntries([]);
+                    setConsoleOpen(false);
+                  }}
+                  style={textButton}
+                >
+                  Clear
+                </button>
+                <button type="button" onClick={() => setConsoleOpen(false)} style={textButton}>
+                  Dismiss
+                </button>
+              </div>
+            </div>
+            <div style={consoleList}>
+              {consoleEntries
+                .slice(-20)
+                .reverse()
+                .map((entry, idx) => (
+                  <div key={`${entry.at}-${idx}`} style={consoleRow}>
+                    <span
+                      style={{
+                        flex: '0 0 auto',
+                        fontSize: 10,
+                        fontWeight: 600,
+                        textTransform: 'uppercase',
+                        color: entry.level === 'error' ? color('destructive') : color('muted-foreground'),
+                        width: 44,
+                      }}
+                    >
+                      {entry.level === 'warning' ? 'warn' : entry.level}
+                    </span>
+                    <span style={{ flex: 1, minWidth: 0, wordBreak: 'break-word', fontFamily: 'ui-monospace, SFMono-Regular, monospace', fontSize: 11 }}>
+                      {entry.message}
+                    </span>
+                    {entry.source ? (
+                      <span style={{ flex: '0 0 auto', fontSize: 10, color: color('muted-foreground'), fontFamily: 'ui-monospace, SFMono-Regular, monospace' }}>
+                        {entry.source}
+                        {entry.line ? `:${entry.line}` : ''}
+                      </span>
+                    ) : null}
+                  </div>
+                ))}
+            </div>
+          </div>
+        ) : null}
         {children}
       </div>
     </div>
   );
 }
 
-function ToolButton(props: { label: string; disabled?: boolean; active?: boolean; onClick: () => void; children: ReactNode }) {
+function ToolButton(props: { label: string; disabled?: boolean; active?: boolean; onClick: (event: MouseEvent<HTMLButtonElement>) => void; children: ReactNode }) {
   return (
     <button
       type="button"
@@ -420,6 +997,21 @@ const iconButton: CSSProperties = {
   borderRadius: 6,
   cursor: 'default',
 };
+const pillButton: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  height: 22,
+  padding: '0 7px',
+  margin: '0 2px',
+  border: `1px solid ${color('border')}`,
+  borderRadius: 999,
+  background: color('muted', 0.5),
+  color: color('foreground'),
+  font: '500 11px/1 ui-sans-serif, system-ui, -apple-system, sans-serif',
+  fontVariantNumeric: 'tabular-nums',
+  cursor: 'default',
+};
 const addressInput: CSSProperties = {
   flex: 1,
   minWidth: 0,
@@ -442,6 +1034,62 @@ const textButton: CSSProperties = {
   font: '500 11px/18px ui-sans-serif, system-ui, -apple-system, sans-serif',
   cursor: 'default',
 };
+const primaryTextButton: CSSProperties = {
+  ...textButton,
+  background: color('primary'),
+  color: color('primary-foreground'),
+};
+const suggestionBox: CSSProperties = {
+  position: 'absolute',
+  left: 88,
+  right: 88,
+  top: 35,
+  zIndex: 20,
+  display: 'flex',
+  flexDirection: 'column',
+  padding: 4,
+  borderRadius: 8,
+  border: `1px solid ${color('border')}`,
+  background: color('card'),
+  boxShadow: '0 8px 24px rgb(0 0 0 / 0.24)',
+};
+const suggestionRow: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 8,
+  width: '100%',
+  height: 28,
+  padding: '0 8px',
+  border: 0,
+  borderRadius: 6,
+  textAlign: 'left',
+  cursor: 'default',
+  color: color('foreground'),
+  font: '12px/1 ui-sans-serif, system-ui, -apple-system, sans-serif',
+};
+const suggestionTitle: CSSProperties = {
+  flex: '0 1 auto',
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  fontWeight: 500,
+};
+const suggestionUrl: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  fontSize: 11,
+  color: color('muted-foreground'),
+};
+const suggestionTag: CSSProperties = {
+  flex: '0 0 auto',
+  fontSize: 10,
+  color: color('muted-foreground'),
+  fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+};
 const driverBar: CSSProperties = {
   position: 'absolute',
   left: 8,
@@ -457,6 +1105,69 @@ const driverBar: CSSProperties = {
   color: color('foreground'),
   font: '12px/18px ui-sans-serif, system-ui, -apple-system, sans-serif',
   boxShadow: '0 4px 16px rgb(0 0 0 / 0.18)',
+};
+const findBar: CSSProperties = {
+  position: 'absolute',
+  right: 10,
+  top: 10,
+  zIndex: 15,
+  display: 'flex',
+  alignItems: 'center',
+  gap: 4,
+  padding: '4px 6px',
+  borderRadius: 8,
+  border: `1px solid ${color('border')}`,
+  background: color('card', 0.96),
+  boxShadow: '0 6px 20px rgb(0 0 0 / 0.22)',
+};
+const findInput: CSSProperties = {
+  width: 170,
+  height: 24,
+  padding: '0 8px',
+  border: `1px solid ${color('border')}`,
+  borderRadius: 6,
+  outline: 'none',
+  background: color('muted', 0.5),
+  color: color('foreground'),
+  font: '12px/24px ui-sans-serif, system-ui, -apple-system, sans-serif',
+};
+const consoleCard: CSSProperties = {
+  position: 'absolute',
+  left: 10,
+  right: 10,
+  bottom: 10,
+  zIndex: 16,
+  display: 'flex',
+  flexDirection: 'column',
+  maxHeight: '46%',
+  borderRadius: 10,
+  border: `1px solid ${color('border')}`,
+  background: color('card', 0.97),
+  color: color('foreground'),
+  boxShadow: '0 10px 30px rgb(0 0 0 / 0.28)',
+  overflow: 'hidden',
+};
+const consoleHeader: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: 8,
+  padding: '6px 10px',
+  borderBottom: `1px solid ${color('border')}`,
+};
+const consoleList: CSSProperties = {
+  overflowY: 'auto',
+  padding: '4px 10px',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
+};
+const consoleRow: CSSProperties = {
+  display: 'flex',
+  alignItems: 'baseline',
+  gap: 8,
+  padding: '3px 0',
+  borderBottom: `1px solid ${color('border', 0.5)}`,
 };
 const loadingLine: CSSProperties = {
   position: 'absolute',

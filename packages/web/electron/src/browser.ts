@@ -18,13 +18,14 @@
 // the app, the app's own page included.
 // ---------------------------------------------------------------------------
 import { randomUUID } from 'node:crypto';
-import { BrowserWindow, type WebContents } from 'electron';
+import { BrowserWindow, clipboard, Menu, shell, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import {
   HUDSON_BROWSER_CHANNEL,
   type HudsonBrowserCapture,
   type HudsonBrowserDriver,
   type HudsonBrowserEvent,
   type HudsonBrowserRect,
+  type HudsonDevToolsMode,
   type HudsonGrabKind,
   type HudsonGrabResult,
   type HudsonGuestState,
@@ -32,7 +33,8 @@ import {
 import type { HudsonBridge } from './bridge';
 import { clearMarkerScript, GRAB_CANCEL_SCRIPT, GRAB_WORLD_ID, grabScript, reactInfoScript } from './grab-script';
 import { clampGrabPayload } from './grab';
-import { allGuests, findGuest, guestRegistryFor, onGuestAttached, type HudsonGuestAttached } from './guests';
+import { createBrowserPipController } from './browser-pip';
+import { allGuests, findGuest, guestRegistryFor, isWebUrl, onGuestAttached, type HudsonGuestAttached } from './guests';
 
 export interface HudsonBrowserOptions {
   bridge: HudsonBridge;
@@ -68,10 +70,21 @@ export interface HudsonBrowser {
   grab(guestId: number, kind?: HudsonGrabKind, capture?: boolean): Promise<HudsonGrabResult>;
   cancelGrab(guestId: number): void;
   /** Take the guest's debugger for `driver`. Throws if someone else holds it. */
-  attachDebugger(guestId: number, driver: string): HudsonDebuggerLease;
+  attachDebugger(guestId: number, driver: string, options?: { pip?: boolean; note?: string }): HudsonDebuggerLease;
   drivers(): Array<{ guestId: number; driver: HudsonBrowserDriver }>;
   /** End whatever lease holds the guest: the person takes the page back. */
   takeover(guestId: number): void;
+  /** Open, close, or toggle floating Picture-in-Picture preview for a browser guest. */
+  openPip(guestId: number, options?: { source?: 'manual' | 'agent'; note?: string }): boolean;
+  closePip(guestId?: number): boolean;
+  togglePip(guestId: number): boolean;
+  setPipNote(guestId: number, note: string | null): void;
+  /** Open DevTools for a browser guest. */
+  openDevTools(guestId: number, mode?: HudsonDevToolsMode): boolean;
+  /** Close DevTools for a browser guest. */
+  closeDevTools(guestId: number): boolean;
+  /** Toggle DevTools for a browser guest. Returns whether DevTools is now open. */
+  toggleDevTools(guestId: number, mode?: HudsonDevToolsMode): boolean;
   /** Open a page in a new browser tab and answer its guest once it attaches. */
   open(url: string, timeoutMs?: number): Promise<HudsonGuestState>;
   dispose(): void;
@@ -114,6 +127,23 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
   const emit = (host: WebContents, event: HudsonBrowserEvent) => {
     if (!host.isDestroyed()) bridge.emit(HUDSON_BROWSER_CHANNEL, event, host);
   };
+
+  const pip = createBrowserPipController({
+    onFocusGuest: (guest) => {
+      const hostWin = BrowserWindow.fromWebContents(guest.host);
+      if (hostWin && !hostWin.isDestroyed()) {
+        if (hostWin.isMinimized()) hostWin.restore();
+        hostWin.show();
+        hostWin.focus();
+      }
+      if (guest.state.instanceId) {
+        bridge.send('tabs.focus', { instanceId: guest.state.instanceId }, guest.host);
+      }
+    },
+    onTakeover: (guestId) => takeover(guestId),
+    onStateChange: (guestId, open, host) => emit(host, { type: 'pip', guestId, open }),
+    getDriver: (guestId) => owners.get(guestId)?.lease.driver ?? null,
+  });
 
   async function capture(guestId: number, rect?: HudsonBrowserRect): Promise<HudsonBrowserCapture> {
     const guest = browserGuest(guestId);
@@ -168,7 +198,7 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
     void guest.contents.executeJavaScriptInIsolatedWorld(GRAB_WORLD_ID, [{ code: GRAB_CANCEL_SCRIPT }], false).catch(() => {});
   }
 
-  function attachDebugger(guestId: number, driverName: string): HudsonDebuggerLease {
+  function attachDebugger(guestId: number, driverName: string, attachOpts?: { pip?: boolean; note?: string }): HudsonDebuggerLease {
     const guest = browserGuest(guestId);
     if (owners.has(guestId)) throw new Error(`Browser guest ${guestId} is driven by ${owners.get(guestId)!.lease.driver.name}`);
     const contents = guest.contents;
@@ -205,6 +235,7 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
       guest.registry.release(hold);
       guest.registry.patch(guestId, { debugger: false });
       emit(guest.host, { type: 'driver', guestId, driver: null });
+      pip.onAgentEnd(guestId);
       for (const listener of endListeners) listener(reason);
       endListeners.clear();
       eventListeners.clear();
@@ -235,12 +266,124 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
     owners.set(guestId, { lease, end });
     guest.registry.patch(guestId, { debugger: true });
     emit(guest.host, { type: 'driver', guestId, driver });
+    if (attachOpts?.pip !== false) {
+      try {
+        pip.open(guestId, { source: 'agent', note: attachOpts?.note });
+      } catch {
+        // Headless/unit test environments without BrowserWindow display support skip PiP cleanly.
+      }
+    } else {
+      pip.syncDriver(guestId, driver);
+    }
     return lease;
   }
 
   function takeover(guestId: number): void {
     owners.get(guestId)?.end('taken over');
   }
+
+  function parseDevToolsMode(value: unknown): HudsonDevToolsMode {
+    return value === 'right' || value === 'bottom' || value === 'undocked' || value === 'detach' ? value : 'detach';
+  }
+
+  function openDevTools(guestId: number, mode: HudsonDevToolsMode = 'detach'): boolean {
+    const guest = browserGuest(guestId);
+    guest.contents.openDevTools({ mode, activate: true });
+    return true;
+  }
+
+  function closeDevTools(guestId: number): boolean {
+    const guest = browserGuest(guestId);
+    if (guest.contents.isDevToolsOpened()) guest.contents.closeDevTools();
+    return false;
+  }
+
+  function toggleDevTools(guestId: number, mode: HudsonDevToolsMode = 'detach'): boolean {
+    const guest = browserGuest(guestId);
+    if (guest.contents.isDevToolsOpened()) {
+      guest.contents.closeDevTools();
+      return false;
+    }
+    guest.contents.openDevTools({ mode, activate: true });
+    return true;
+  }
+
+  // Native right-click menu on every browser guest (Inspect Element, navigation,
+  // links, clipboard). Cleaned up when the guest or browser controller goes away.
+  const contextCleanups = new Set<() => void>();
+  const attachContextMenu = (guest: HudsonGuestAttached) => {
+    if (!isBrowser(guest)) return;
+    const contents = guest.contents;
+    const onContextMenu = (_event: Electron.Event, params: Electron.ContextMenuParams) => {
+      if (contents.isDestroyed()) return;
+      const items: MenuItemConstructorOptions[] = [];
+      const linkUrl = params.linkURL && isWebUrl(params.linkURL) ? params.linkURL : null;
+      const pageUrl = contents.getURL();
+      const validPageUrl = isWebUrl(pageUrl) ? pageUrl : null;
+
+      if (linkUrl) {
+        items.push(
+          { label: 'Open Link in New Tab', click: () => (options.openTab ?? defaultOpenTab)(linkUrl) },
+          { label: 'Open Link in Default Browser', click: () => void shell.openExternal(linkUrl) },
+          { label: 'Copy Link Address', click: () => clipboard.writeText(linkUrl) },
+          { type: 'separator' },
+        );
+      }
+
+      if (params.isEditable) {
+        items.push(
+          { label: 'Cut', enabled: params.editFlags.canCut, click: () => contents.cut() },
+          { label: 'Copy', enabled: params.editFlags.canCopy, click: () => contents.copy() },
+          { label: 'Paste', enabled: params.editFlags.canPaste, click: () => contents.paste() },
+          { label: 'Select All', enabled: params.editFlags.canSelectAll, click: () => contents.selectAll() },
+          { type: 'separator' },
+        );
+      } else if (params.selectionText?.trim()) {
+        items.push(
+          { label: 'Copy', click: () => contents.copy() },
+          { type: 'separator' },
+        );
+      }
+
+      items.push(
+        { label: 'Back', enabled: contents.navigationHistory.canGoBack(), click: () => contents.navigationHistory.goBack() },
+        { label: 'Forward', enabled: contents.navigationHistory.canGoForward(), click: () => contents.navigationHistory.goForward() },
+        { label: 'Reload', click: () => contents.reload() },
+        { label: 'Hard Reload', click: () => contents.reloadIgnoringCache() },
+        { type: 'separator' },
+      );
+
+      if (validPageUrl) {
+        items.push(
+          { label: 'Copy Page URL', click: () => clipboard.writeText(validPageUrl) },
+          { label: 'Open in Default Browser', click: () => void shell.openExternal(validPageUrl) },
+          { type: 'separator' },
+        );
+      }
+
+      items.push(
+        { label: 'Inspect Element', click: () => contents.inspectElement(params.x, params.y) },
+        {
+          label: contents.isDevToolsOpened() ? 'Close DevTools' : 'Open DevTools',
+          click: () => toggleDevTools(guest.state.guestId),
+        },
+      );
+
+      const hostWindow = BrowserWindow.fromWebContents(guest.host) ?? undefined;
+      Menu.buildFromTemplate(items).popup({ window: hostWindow });
+    };
+    const cleanup = () => {
+      contextCleanups.delete(cleanup);
+      try {
+        contents.removeListener('context-menu', onContextMenu);
+      } catch {}
+    };
+    contents.on('context-menu', onContextMenu);
+    contents.once('destroyed', cleanup);
+    contextCleanups.add(cleanup);
+  };
+  for (const existing of allGuests()) attachContextMenu(existing);
+  const stopContextAttach = onGuestAttached(attachContextMenu);
 
   function guests(): HudsonGuestState[] {
     return allGuests()
@@ -306,6 +449,24 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
         return null;
       case 'drivers':
         return drivers().filter((d) => findGuest(d.guestId)?.host === sender);
+      case 'devtools.toggle':
+        return toggleDevTools(own(req.guestId), parseDevToolsMode(req.mode));
+      case 'devtools.open':
+        return openDevTools(own(req.guestId), parseDevToolsMode(req.mode));
+      case 'devtools.close':
+        return closeDevTools(own(req.guestId));
+      case 'pip.toggle':
+        return pip.toggle(own(req.guestId));
+      case 'pip.open':
+        return pip.open(own(req.guestId), { source: 'manual', note: typeof req.note === 'string' ? req.note : undefined });
+      case 'pip.close':
+        return pip.close(typeof req.guestId === 'number' ? own(req.guestId) : undefined);
+      case 'openExternal': {
+        const target = typeof req.url === 'string' ? req.url : '';
+        if (!isWebUrl(target)) throw new Error('openExternal requires an http or https url');
+        await shell.openExternal(target);
+        return null;
+      }
       default:
         throw new Error('Unknown hudson.browser op');
     }
@@ -323,8 +484,18 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
     attachDebugger,
     drivers,
     takeover,
+    openPip: (guestId, opts) => pip.open(guestId, opts),
+    closePip: (guestId) => pip.close(guestId),
+    togglePip: (guestId) => pip.toggle(guestId),
+    setPipNote: (guestId, note) => pip.setNote(guestId, note),
+    openDevTools,
+    closeDevTools,
+    toggleDevTools,
     open,
     dispose() {
+      pip.dispose();
+      stopContextAttach();
+      for (const cleanup of [...contextCleanups]) cleanup();
       for (const owner of [...owners.values()]) owner.end('shutting down');
       bridge.setChannel(HUDSON_BROWSER_CHANNEL, null);
       installed = null;

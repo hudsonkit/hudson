@@ -137,6 +137,9 @@ export interface HudsonBrowserDriver {
   since: number;
 }
 
+/** How DevTools opens for a browser guest. */
+export type HudsonDevToolsMode = 'right' | 'bottom' | 'undocked' | 'detach';
+
 /** Shell → main, as `channel.request` bodies on HUDSON_BROWSER_CHANNEL. */
 export type HudsonBrowserRequest =
   | { op: 'capture'; guestId: number; rect?: HudsonBrowserRect }
@@ -145,13 +148,25 @@ export type HudsonBrowserRequest =
   | { op: 'grab.cancel'; guestId: number }
   /** Take the page back from the agent that drives it. */
   | { op: 'takeover'; guestId: number }
-  | { op: 'drivers' };
+  | { op: 'drivers' }
+  /** Open, close, or toggle DevTools for a browser guest. */
+  | { op: 'devtools.toggle'; guestId: number; mode?: HudsonDevToolsMode }
+  | { op: 'devtools.open'; guestId: number; mode?: HudsonDevToolsMode }
+  | { op: 'devtools.close'; guestId: number }
+  /** Open, close, or toggle a floating Picture-in-Picture preview for a browser guest. */
+  | { op: 'pip.toggle'; guestId: number }
+  | { op: 'pip.open'; guestId: number; note?: string }
+  | { op: 'pip.close'; guestId?: number }
+  /** Open a web URL in the host's default system browser. */
+  | { op: 'openExternal'; url: string };
 
 /** The answer to `grab`. `null` when the person cancelled. */
 export type HudsonGrabResult = { kind: HudsonGrabKind; payload: HudsonGrabPayload } | null;
 
 /** Main → shell, as `channel` events on HUDSON_BROWSER_CHANNEL. */
-export type HudsonBrowserEvent = { type: 'driver'; guestId: number; driver: HudsonBrowserDriver | null };
+export type HudsonBrowserEvent =
+  | { type: 'driver'; guestId: number; driver: HudsonBrowserDriver | null }
+  | { type: 'pip'; guestId: number; open: boolean };
 
 /**
  * Page → host requests. Each gets one reply.

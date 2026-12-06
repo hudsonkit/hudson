@@ -198,8 +198,14 @@ class RelayConnection {
       }
       case 'attach': {
         const targetId = this.target(m.targetId);
-        if (this.leases.has(targetId)) return { targetId };
-        const lease = this.browser.attachDebugger(targetId, this.name);
+        if (this.leases.has(targetId)) {
+          if (typeof m.note === 'string') this.browser.setPipNote(targetId, m.note);
+          return { targetId };
+        }
+        const lease = this.browser.attachDebugger(targetId, this.name, {
+          pip: m.pip === false ? false : true,
+          note: typeof m.note === 'string' ? m.note : undefined,
+        });
         const stop = [
           lease.onEvent((method, params, sessionId) => this.write({ event: 'cdp', targetId, method, params, ...(sessionId ? { sessionId } : {}) })),
           lease.onEnd((reason) => {
@@ -209,6 +215,19 @@ class RelayConnection {
         ];
         this.leases.set(targetId, { lease, stop });
         return { targetId };
+      }
+      case 'note': {
+        const targetId = this.target(m.targetId);
+        this.browser.setPipNote(targetId, typeof m.text === 'string' ? m.text : null);
+        return null;
+      }
+      case 'pip': {
+        const targetId = this.target(m.targetId);
+        if (m.open === false) return this.browser.closePip(targetId);
+        return this.browser.openPip(targetId, {
+          source: 'agent',
+          note: typeof m.note === 'string' ? m.note : undefined,
+        });
       }
       case 'send': {
         const targetId = this.target(m.targetId);
