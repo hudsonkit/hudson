@@ -88,6 +88,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Align anchored logo, title, and contextual header bands at `48px`, and use
   one directional-caret language for primary and contextual collapse controls.
 
+## [0.6.0] - 2026-12-07
+
+### Added
+
+- Add the `hudsonkit/browser` subpath (#303). `<BrowserView url partition>`
+  shows a web page in a tab, with an address bar (port shorthand, omnibox
+  suggestions), back, forward, reload and stop, a DevTools toggle, a console
+  error popover, find in page, viewport presets, zoom, crash recovery, an
+  agent-driver banner with takeover, and element, region and page grab.
+  It needs an Electron renderer whose main process runs `installBrowser` from
+  `@hudsonkit/electron`; anywhere else it renders a placeholder. The subpath
+  also exports `normalizeAddress`, `displayAddress`, `isLocalUrl`,
+  `DUCKDUCKGO_SEARCH`, `describeGrab` and `describeConsoleEntries`.
+- Add the `hudson.browser` app channel to `hudsonkit/bridge-protocol`:
+  `HUDSON_BROWSER_CHANNEL` and the `HudsonBrowserRequest`,
+  `HudsonBrowserEvent`, `HudsonGrabPayload`, `HudsonGrabResult`,
+  `HudsonGrabKind`, `HudsonBrowserDriver`, `HudsonBrowserCapture`,
+  `HudsonBrowserRect` and `HudsonDevToolsMode` types.
+- Add `visibility`, `hold` and `release` requests to the `hudson.guests`
+  channel, and `debugger`, `visible` and `holds` fields to `HudsonGuestState`.
+
+### Fixed
+
+- Tabs opened before a `TabArea` store finishes loading now open on top of the
+  restored tabs instead of being replaced by them. Seed tabs are skipped when
+  an early open exists.
+
+### Notes
+
+- A pure web build should not import `hudsonkit/browser`. Import it only on
+  the Electron path, for example with a dynamic import behind a host check.
+- Versions 0.3.4 to 0.5.1 have no entries yet. Some of their changes are
+  listed under Unreleased above and need to be moved to the version that
+  shipped them.
+
 ## [0.3.3] - 2026-07-01
 
 ### Changed
