@@ -13,6 +13,7 @@ export default defineConfig({
     alias: [
       { find: 'hudsonkit/bridge-protocol', replacement: resolve(hudsonkit, 'platform/bridgeProtocol.ts') },
       { find: 'hudsonkit/workspace', replacement: resolve(hudsonkit, 'workspace.ts') },
+      { find: 'hudsonkit/context', replacement: resolve(hudsonkit, 'context.ts') },
       { find: /^hudsonkit$/, replacement: resolve(hudsonkit, 'index.ts') },
       { find: /^react$/, replacement: resolve(rootModules, 'react') },
       { find: /^react-dom$/, replacement: resolve(rootModules, 'react-dom') },

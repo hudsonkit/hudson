@@ -2,8 +2,9 @@
 // grab and agent handoff. Runs on @hudsonkit/electron's guest policy and
 // `installBrowser` (HUD-016 §6); outside Electron it shows a placeholder.
 //
-// Frozen: the maintained copy is `@hudsonkit/electron/browser`. This subpath
-// is removed in hudsonkit 0.7. Fix bugs there, not here.
+// Deprecated: the maintained copy is `@hudsonkit/electron/browser`, and this
+// subpath is removed in hudsonkit 0.7. Until then, change both copies: a
+// parity test in @hudsonkit/electron fails if they drift apart.
 export { BrowserView } from './browser/BrowserView';
 export type { BrowserGrab, BrowserSuggestion, BrowserViewProps, BrowserViewportPreset } from './browser/BrowserView';
 export { displayAddress, DUCKDUCKGO_SEARCH, isLocalUrl, normalizeAddress } from './browser/address';

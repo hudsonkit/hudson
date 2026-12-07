@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Deprecated
+
+- `hudsonkit/browser` is deprecated and is removed in 0.7. Use
+  `@hudsonkit/electron/browser` (`BrowserView`, `browserTabApp`) instead.
+  Until then the two copies are kept identical, apart from imports, by a
+  parity test in `@hudsonkit/electron`.
+
+### Fixed
+
+- `BrowserView` in an Electron window says which setup piece is missing (a
+  guest policy on the window, `installBrowser` in main, or a host bridge),
+  instead of showing a page that never loads.
+
 ### License
 
 - Release project-owned source under Apache-2.0, replacing FSL-1.1-MIT. Previously published versions retain their included license.

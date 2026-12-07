@@ -46,12 +46,13 @@
     "build": "tsup",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "check:consumer": "bun scripts/check-packed-consumer.ts",
     "example": "electron example/main.mjs",
     "example:guests": "electron example/guests.mjs"
   },
   "peerDependencies": {
     "electron": ">=35",
-    "hudsonkit": ">=0.6.0 <0.8.0",
+    "hudsonkit": ">=0.6.1 <0.8.0",
     "react": "^19.0.0"
   },
   "peerDependenciesMeta": {
