@@ -156,22 +156,21 @@
     "packages/web/electron": {
       "name": "@hudsonkit/electron",
       "version": "0.1.0",
-      "dependencies": {
-        "hudsonkit": "workspace:*",
-      },
       "devDependencies": {
         "electron": "44.9.3",
+        "hudsonkit": "workspace:*",
         "tsup": "^8.0.0",
         "typescript": "5.9.3",
         "vitest": "^4.0.18",
       },
       "peerDependencies": {
-        "electron": ">=30",
+        "electron": ">=35",
+        "hudsonkit": ">=0.6.0 <0.8.0",
       },
     },
     "packages/web/hudsonkit": {
       "name": "hudsonkit",
-      "version": "0.4.0",
+      "version": "0.6.0",
       "bin": {
         "hudsonkit": "./bin/hudsonkit.mjs",
       },

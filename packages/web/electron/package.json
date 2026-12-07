@@ -1,6 +1,5 @@
 {
   "name": "@hudsonkit/electron",
-  "private": true,
   "version": "0.1.0",
   "description": "Electron window, menu, preload and bridge relay for HudsonKit apps. Electron is the UI; long-running work stays in a separate host process.",
   "keywords": [
@@ -27,9 +26,13 @@
   },
   "files": [
     "dist",
+    "CHANGELOG.md",
     "LICENSE.md",
     "NOTICE"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/arach/hudson.git",
@@ -42,13 +45,12 @@
     "example": "electron example/main.mjs",
     "example:guests": "electron example/guests.mjs"
   },
-  "dependencies": {
-    "hudsonkit": "workspace:*"
-  },
   "peerDependencies": {
-    "electron": ">=35"
+    "electron": ">=35",
+    "hudsonkit": ">=0.6.0 <0.8.0"
   },
   "devDependencies": {
+    "hudsonkit": "workspace:*",
     "electron": "44.9.3",
     "tsup": "^8.0.0",
     "typescript": "5.9.3",

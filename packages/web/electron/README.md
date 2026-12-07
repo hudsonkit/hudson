@@ -7,6 +7,15 @@ follows the rules in [HUD-015 §13](../../../docs/specs/hud-015-tabs.md):
   separate host process (Swift, Rust or Bun). The bridge's providers talk to that process.
 - **There is no background Electron.** When the last window closes, the app quits.
 
+## Install
+
+```sh
+bun add @hudsonkit/electron hudsonkit
+bun add -d electron
+```
+
+`hudsonkit` and `electron` are peer dependencies: the app owns one copy of each.
+
 ## Main process
 
 ```ts
