@@ -50,18 +50,123 @@ export interface HudsonGuestState {
   devtools: boolean;
   crashed: boolean;
   unresponsive: boolean;
+  /** A debugger is attached (an agent drives the page over CDP). */
+  debugger: boolean;
+  /** Whether the guest's tab is shown. Main sends it to the page as `document.visibilityState`. */
+  visible: boolean;
+  /** Reasons that hold background throttling off (HUD-016 §6, Orca's publication throttle). Empty: throttled when hidden. */
+  holds: string[];
 }
 
 /** Shell → main, as `channel.request` bodies on HUDSON_GUESTS_CHANNEL. */
 export type HudsonGuestsRequest =
   | { op: 'bind'; guestId: number; instanceId: string; appId?: string }
-  | { op: 'list' };
+  | { op: 'list' }
+  /** The guest's tab was shown or hidden. */
+  | { op: 'visibility'; guestId: number; visible: boolean }
+  /** Hold throttling off for `reason` (a capture, a recording). Answers a hold id for `release`. */
+  | { op: 'hold'; guestId: number; reason: string }
+  | { op: 'release'; holdId: string };
 
 /** Main → shell, as `channel` events on HUDSON_GUESTS_CHANNEL. */
 export type HudsonGuestsEvent =
   | { type: 'state'; guest: HudsonGuestState }
   | { type: 'closed'; guestId: number; instanceId: string | null }
   | { type: 'rejected'; reason: 'partition' | 'url'; src: string; partition: string };
+
+// --- browser guests -------------------------------------------------------------
+
+/**
+ * The app channel for browser guests: captures, element grab, and who is
+ * driving the page. A browser guest is a web guest in one of the partitions
+ * the app passes to `installBrowser` (@hudsonkit/electron).
+ */
+export const HUDSON_BROWSER_CHANNEL = 'hudson.browser';
+
+export interface HudsonBrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** A PNG of a guest, or part of it, in CSS pixels of the page's viewport. */
+export interface HudsonBrowserCapture {
+  dataUrl: string;
+  width: number;
+  height: number;
+  bytes: number;
+}
+
+/**
+ * What a pick returns (Orca's grab payload, trimmed). Main clamps every field
+ * and strips query strings and secret-looking values: the page is untrusted.
+ */
+export interface HudsonGrabPayload {
+  page: { url: string; title: string; viewport: { width: number; height: number } };
+  target: {
+    tagName: string;
+    selector: string;
+    /** `main > div.card:nth-of-type(2) > button` */
+    path: string;
+    textSnippet: string;
+    htmlSnippet: string;
+    attributes: Record<string, string>;
+    role: string | null;
+    accessibleName: string | null;
+    /** In the page's viewport, CSS pixels. */
+    rect: HudsonBrowserRect;
+    /** React component names, innermost first, when the page is a React dev build. */
+    components: string[];
+    /** `src/components/Card.tsx:42`, when the dev build records it. */
+    sourceFile: string | null;
+  };
+  ancestors: string[];
+  nearbyText: string[];
+  /** The picked element (or region), when asked for. */
+  capture: HudsonBrowserCapture | null;
+}
+
+/** What the person picked: an element, a dragged region, or the visible page. */
+export type HudsonGrabKind = 'element' | 'region' | 'page';
+
+/** Who holds the page's debugger. */
+export interface HudsonBrowserDriver {
+  /** A name the agent gave when it attached (`scout-mcp`, `claude`…). */
+  name: string;
+  since: number;
+}
+
+/** How DevTools opens for a browser guest. */
+export type HudsonDevToolsMode = 'right' | 'bottom' | 'undocked' | 'detach';
+
+/** Shell → main, as `channel.request` bodies on HUDSON_BROWSER_CHANNEL. */
+export type HudsonBrowserRequest =
+  | { op: 'capture'; guestId: number; rect?: HudsonBrowserRect }
+  /** Start picking in the page. Answers when the person picks or cancels. */
+  | { op: 'grab'; guestId: number; kind?: HudsonGrabKind; capture?: boolean }
+  | { op: 'grab.cancel'; guestId: number }
+  /** Take the page back from the agent that drives it. */
+  | { op: 'takeover'; guestId: number }
+  | { op: 'drivers' }
+  /** Open, close, or toggle DevTools for a browser guest. */
+  | { op: 'devtools.toggle'; guestId: number; mode?: HudsonDevToolsMode }
+  | { op: 'devtools.open'; guestId: number; mode?: HudsonDevToolsMode }
+  | { op: 'devtools.close'; guestId: number }
+  /** Open, close, or toggle a floating Picture-in-Picture preview for a browser guest. */
+  | { op: 'pip.toggle'; guestId: number }
+  | { op: 'pip.open'; guestId: number; note?: string }
+  | { op: 'pip.close'; guestId?: number }
+  /** Open a web URL in the host's default system browser. */
+  | { op: 'openExternal'; url: string };
+
+/** The answer to `grab`. `null` when the person cancelled. */
+export type HudsonGrabResult = { kind: HudsonGrabKind; payload: HudsonGrabPayload } | null;
+
+/** Main → shell, as `channel` events on HUDSON_BROWSER_CHANNEL. */
+export type HudsonBrowserEvent =
+  | { type: 'driver'; guestId: number; driver: HudsonBrowserDriver | null }
+  | { type: 'pip'; guestId: number; open: boolean };
 
 /**
  * Page → host requests. Each gets one reply.

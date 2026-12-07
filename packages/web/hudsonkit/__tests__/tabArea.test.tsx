@@ -318,6 +318,30 @@ describe('TabArea persistence', () => {
     expect(mounts).toEqual([]);
   });
 
+  it('keeps a tab opened before the saved workspace loads', async () => {
+    const newId = (() => {
+      let n = 0;
+      return () => `g${++n}`;
+    })();
+    const savedState: TabWorkspaceState = {
+      instances: [{ instanceId: 'x1', appId: 'counter', title: 'saved one', params: { label: 'restored' } }],
+      layout: createLayout(newId, ['x1']),
+      recentlyClosed: [],
+    };
+    const store = createMemoryTabStore({ 'hudson.tabs:ws:main': savedState });
+    const { ref } = renderArea({ store, storeKey: { workspaceId: 'ws' } });
+    // The load hasn't landed yet: this open would be lost under it.
+    act(() => void ref.current!.open({ appId: 'counter', title: 'early', params: { label: 'early' } }));
+    await waitFor(() => expect(tabNames()).toEqual(['saved one', 'early']));
+  });
+
+  it('opens an early tab instead of the seed tabs when nothing was saved', async () => {
+    const store = createMemoryTabStore();
+    const { ref } = renderArea({ store, storeKey: { workspaceId: 'ws' } });
+    act(() => void ref.current!.open({ appId: 'counter', title: 'early', params: { label: 'early' } }));
+    await waitFor(() => expect(tabNames()).toEqual(['early']));
+  });
+
   it('saves after changes, debounced, without non-persisting tabs', async () => {
     const store = createMemoryTabStore();
     const transient = makeApp('transient', () => <div>t</div>, { persists: false });

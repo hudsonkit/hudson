@@ -32,6 +32,25 @@ app.whenReady().then(() => {
 If your app has its own preload, call `exposeHudsonBridge()` from `@hudsonkit/electron/preload` in it, and pass it as
 `preload`.
 
+### Browser tabs
+
+```ts
+import { installBrowser, serveBrowserRelay } from '@hudsonkit/electron/main';
+
+const browser = installBrowser({ bridge, partitions: (p) => p === 'persist:hudson-myapp-browser', appId: 'myapp-browser' });
+const relay = await serveBrowserRelay({
+  browser,
+  socketPath: join(app.getPath('userData'), 'browser-relay.sock'),
+  infoPath: join(app.getPath('userData'), 'browser-relay.json'),
+  app: 'My App',
+});
+```
+
+`installBrowser` serves page capture, element and area grabs, and takeover to the page that shows the tab.
+`serveBrowserRelay` lets a host process drive the tabs over the Chrome DevTools Protocol, with no remote-debugging
+port. The page side is `<BrowserView>` from `hudsonkit/browser`.
+[HUD-016 §6a](../../../docs/specs/hud-016-tab-lifecycle.md) has the details.
+
 ## Page
 
 ```tsx

@@ -249,12 +249,12 @@ interface HudsonGuestOptions {
    * `hudson-` (in-memory). Default: any partition with those prefixes.
    */
   partitions?: (partition: string) => boolean;
-  /** URLs a guest may load. Default: http and https only. */
-  allowUrl?: (url: string) => boolean;
+  /** URLs a guest may load. Default: http and https only. It can only narrow that. */
+  allowUrl?: (url: string, guest: HudsonGuestContext) => boolean;
   /** A preload chosen by main for every guest. Default: none. */
   preload?: string;
   /** What happens to window.open and target=_blank in a guest. Default 'tab'. */
-  openLinks?: 'tab' | 'external' | ((url: string) => 'tab' | 'external' | 'deny');
+  openLinks?: 'tab' | 'external' | ((url: string, guest: HudsonGuestContext) => 'tab' | 'external' | 'deny');
 }
 
 createHudsonWindow({ url, bridge, guests: { /* HudsonGuestOptions */ } });
@@ -288,7 +288,11 @@ If `guests` is set:
    and memory (section 8). The shell uses it for sleep holds (section 4),
    crash recovery (section 7) and the strip.
 6. Main sends each guest its real visibility when its tab becomes `visible`
-   or `hidden`.
+   or `hidden`: it sets `document.visibilityState` and `document.hidden` in
+   the page and fires `visibilitychange`, and sets them again after each load
+   while the tab is hidden.
+7. A guest with a hold (`hold`/`release` on `hudson.guests`, for example an
+   agent driving it) keeps background throttling off until its last hold ends.
 
 Partition names:
 
@@ -298,7 +302,55 @@ Partition names:
   cleared when its last guest closes.
 
 The guest element and its page stay app code, as HUD-015 says for Linea.
-HudsonKit owns only the policy in main and the lifecycle around the element.
+HudsonKit owns only the policy in main and the lifecycle around the element,
+and, for browser tabs, the parts in section 6a.
+
+### 6a. Browser tabs
+
+A browser tab is a guest that shows any web page: an agent's dev server, docs,
+the app being built. HudsonKit provides the parts every app would write the
+same way. The app keeps its tab kind, its partition and what it does with a
+picked element.
+
+**The view (`hudsonkit/browser`).** `<BrowserView url partition>` draws a
+toolbar (back, forward, reload or stop, an address bar) above the guest. The
+address bar takes a URL, a host, a port (`5173` opens
+`http://localhost:5173/`) or `host:port`. It never loads another scheme.
+Free text searches only when the app passes a search URL. The view binds the
+guest to its tab, sends it its visibility, and recovers a crashed page by
+remounting it three times in 30 seconds (after 250, 500 and 1000 ms) before
+it shows a notice. With `onGrab`, the toolbar adds three buttons: pick an
+element, capture an area, capture the page. `describeGrab` turns a result into
+Markdown for a chat.
+
+**Main (`installBrowser` in `@hudsonkit/electron`).** It serves the
+`hudson.browser` channel to the page that owns the guest, and only to that
+page:
+
+- `capture`: a PNG of the page or a rectangle, scaled down until it fits a
+  byte budget (2 MB by default).
+- `grab`: runs the picker in an isolated world (1717) with its overlay in a
+  closed shadow root, so page scripts can't read or move it. React component
+  names and the source file come from the main world through a marker
+  attribute. `clampGrabPayload` limits every field, strips query strings and
+  fragments from URLs, and drops attributes that look like secrets.
+- `takeover`: ends an agent's debugger lease on the page.
+
+**Agents (`attachDebugger`, `serveBrowserRelay`).** An agent drives a tab over
+the Chrome DevTools Protocol through one `webContents.debugger` lease per tab.
+It is never a remote-debugging port. While a lease is held, the view shows
+"<driver> is using this page" and a Take over button. The guest holds
+`agent:<driver>`, so its tab doesn't sleep and isn't throttled. The lease
+refuses browser-wide domains (`Browser.*`, `Target.createTarget`,
+`Target.attachToBrowserTarget`, `SystemInfo.*`, `Tethering.*`,
+`Storage.clearDataForOrigin`). The lease ends when the page closes.
+
+`serveBrowserRelay` puts the leases on a Unix socket for a host process. The
+socket and its info file (`{ version, socketPath, token, pid, app }`) have
+mode 0600. A client sends `hello` with the token first. Then it can send
+`targets`, `open`, `attach`, `send`, `detach` and `capture`, one JSON object
+per line. When a client disconnects, its leases end. The socket path must fit
+in 103 bytes.
 
 ### 7. Crash and hang recovery
 

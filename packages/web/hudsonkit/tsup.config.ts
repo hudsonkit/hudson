@@ -43,6 +43,7 @@ const clientEntries = {
   windows: 'src/windows.ts',
   theme: 'src/theme.ts',
   terminal: 'src/terminal.ts',
+  browser: 'src/browser.ts',
   controls: 'src/controls.ts',
   icons: 'src/icons.tsx',
   flags: 'src/flags.ts',
