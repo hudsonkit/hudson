@@ -1,6 +1,6 @@
 {
   "name": "hudsonkit",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "HudsonKit SDK for building apps with Provider + Slots + Hooks.",
   "license": "Apache-2.0",
   "type": "module",
