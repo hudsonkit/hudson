@@ -12,6 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Add the `hudsonkit/context` subpath: `PlatformProvider`, `usePlatform`,
+  `WEB_ADAPTER`, `useTab`, `useTabs` and `useOptionalTabs`, with no UI. Its
+  import graph is React only, so a package that renders inside a HudsonKit
+  app (such as `@hudsonkit/electron/browser`) can read the platform adapter
+  and its tab without pulling in the workspace UI and its optional peers.
+  The contexts are the same objects `hudsonkit` and `hudsonkit/workspace`
+  use.
 - Add the framework-free `hudsonkit/agent-composer` and
   `hudsonkit/agent-composer/styles` subpaths, with controlled composer and
   runtime-picker APIs for attachments, context actions, send/queue/steer/stop,

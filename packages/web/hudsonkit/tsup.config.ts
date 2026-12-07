@@ -44,6 +44,7 @@ const clientEntries = {
   theme: 'src/theme.ts',
   terminal: 'src/terminal.ts',
   browser: 'src/browser.ts',
+  context: 'src/context.ts',
   controls: 'src/controls.ts',
   icons: 'src/icons.tsx',
   flags: 'src/flags.ts',
