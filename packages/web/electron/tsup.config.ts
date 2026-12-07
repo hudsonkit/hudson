@@ -25,4 +25,16 @@ export default defineConfig([
     external: ['electron'],
     noExternal: ['hudsonkit', 'hudsonkit/bridge-protocol'],
   },
+  // The page side of browser tabs, for the app's renderer bundle. React and
+  // hudsonkit stay external: the page must share the app's single copy of
+  // each, or PlatformContext and the tab contexts split.
+  {
+    entry: { browser: 'src/renderer/index.ts' },
+    format: ['esm'],
+    dts: true,
+    clean: false,
+    outDir: 'dist',
+    platform: 'browser',
+    external: ['react', 'react/jsx-runtime', 'hudsonkit', /^hudsonkit\//],
+  },
 ]);

@@ -16,6 +16,15 @@ used it from a Hudson checkout.
 - `./preload`: `exposeHudsonBridge()` for apps with their own preload.
 - `./preload.cjs`: the ready-made sandboxed preload.
 
+### Added
+
+- `./browser`: the page side of browser tabs. `<BrowserView>`, the address
+  helpers (`normalizeAddress`, `displayAddress`, `isLocalUrl`,
+  `DUCKDUCKGO_SEARCH`) and the chat-text helpers (`describeGrab`,
+  `describeConsoleEntries`), moved from `hudsonkit/browser`. React and
+  `hudsonkit` stay external. `react` is an optional peer dependency, needed
+  only by this entry.
+
 ### Changed
 
 - `hudsonkit` is now a peer dependency (`>=0.6.0 <0.8.0`), not a regular

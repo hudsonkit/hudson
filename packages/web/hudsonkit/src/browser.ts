@@ -1,6 +1,9 @@
 // hudsonkit/browser — a web page in a tab, with a browser's toolbar, element
 // grab and agent handoff. Runs on @hudsonkit/electron's guest policy and
 // `installBrowser` (HUD-016 §6); outside Electron it shows a placeholder.
+//
+// Frozen: the maintained copy is `@hudsonkit/electron/browser`. This subpath
+// is removed in hudsonkit 0.7. Fix bugs there, not here.
 export { BrowserView } from './browser/BrowserView';
 export type { BrowserGrab, BrowserSuggestion, BrowserViewProps, BrowserViewportPreset } from './browser/BrowserView';
 export { displayAddress, DUCKDUCKGO_SEARCH, isLocalUrl, normalizeAddress } from './browser/address';

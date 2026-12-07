@@ -57,7 +57,7 @@ const relay = await serveBrowserRelay({
 
 `installBrowser` serves page capture, element and area grabs, and takeover to the page that shows the tab.
 `serveBrowserRelay` lets a host process drive the tabs over the Chrome DevTools Protocol, with no remote-debugging
-port. The page side is `<BrowserView>` from `hudsonkit/browser`.
+port. The page side is `<BrowserView>` from `@hudsonkit/electron/browser` (below).
 [HUD-016 §6a](../../../docs/specs/hud-016-tab-lifecycle.md) has the details.
 
 ## Page
@@ -101,3 +101,17 @@ Bun doesn't run Electron's install script by default. Before the first run, fetc
 ```bash
 node node_modules/electron/install.js
 ```
+
+### Browser tabs in the page
+
+```tsx
+import { BrowserView } from '@hudsonkit/electron/browser';
+
+<BrowserView url={url} partition="persist:hudson-myapp-browser" appId="myapp-browser" onGrab={send} />;
+```
+
+The partition must be one that `installBrowser`'s `partitions` accepts. Import this entry only from code that runs in
+Electron, or behind a dynamic `import()`: a web-only build should never resolve `@hudsonkit/electron`. Outside Electron
+the view renders a placeholder. Its channel types (`HudsonGrabPayload`, `HUDSON_BROWSER_CHANNEL`, …) are in
+`hudsonkit/bridge-protocol`.
+
