@@ -358,8 +358,107 @@ export function planAppResources(app, bundlePath, context) {
   });
 }
 
+const HELPER_EXECUTABLES_DIR = join('Contents', 'Helpers');
+
+export function normalizeHelperExecutables(app) {
+  const label = app.name ?? app.product ?? '<unnamed>';
+  const executables = app.executables ?? [];
+  if (!Array.isArray(executables)) {
+    throw new Error(`executables for ${label} must be an array.`);
+  }
+  return executables.map((entry, index) => {
+    const spec = typeof entry === 'string' ? { path: entry } : entry;
+    const path = typeof spec?.path === 'string' ? spec.path.trim() : '';
+    if (!path) throw new Error(`executables[${index}] for ${label} must name a non-empty path.`);
+    const name = (spec.name ?? basename(path)).trim();
+    if (!name || name === '.' || name === '..' || name.includes('/')) {
+      throw new Error(`executables[${index}] for ${label} has no usable file name: ${name}`);
+    }
+    if (spec.identifier !== undefined && (typeof spec.identifier !== 'string' || !spec.identifier.trim())) {
+      throw new Error(`executables[${index}].identifier for ${label} must be a non-empty string.`);
+    }
+    return {
+      path,
+      name,
+      identifier: spec.identifier?.trim() ?? (app.bundleIdentifier ? `${app.bundleIdentifier}.${name}` : name),
+      entitlements: spec.entitlements,
+    };
+  });
+}
+
+function isMachO(path) {
+  const result = spawnSync('lipo', ['-archs', path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  return result.status === 0 && result.stdout.trim() !== '';
+}
+
+// Resolves each bare executable to `Contents/Helpers/<name>` and rejects any
+// that cannot be copied and signed. Helper app bundles may share that folder,
+// so their names are reserved too.
+export function planHelperExecutables(app, bundlePath, context) {
+  const label = app.name ?? app.product ?? '<unnamed>';
+  const helpersDir = join(bundlePath, HELPER_EXECUTABLES_DIR);
+  const taken = new Set(
+    (app.embeddedHelpers ?? [])
+      .map(helper => helperBundlePath(bundlePath, helper))
+      .filter(path => dirname(path) === helpersDir)
+      .map(path => basename(path)),
+  );
+  return normalizeHelperExecutables(app).map(executable => {
+    const source = resolve(context.configDir, executable.path);
+    if (!existsSync(source) || !lstatSync(realpathSync(source)).isFile()) {
+      throw new Error(`executable not found for ${label}: ${source}`);
+    }
+    if (!isMachO(source)) {
+      throw new Error(`executable for ${label} is not a Mach-O binary: ${source}`);
+    }
+    if (taken.has(executable.name)) {
+      throw new Error(`duplicate ${HELPER_EXECUTABLES_DIR} name for ${label}: ${executable.name}`);
+    }
+    taken.add(executable.name);
+    const entitlements = executable.entitlements ? resolve(context.configDir, executable.entitlements) : undefined;
+    if (entitlements && !existsSync(entitlements)) {
+      throw new Error(`entitlements not found for ${label} executable ${executable.name}: ${entitlements}`);
+    }
+    return {
+      ...executable,
+      source: realpathSync(source),
+      destination: join(helpersDir, executable.name),
+      entitlements,
+    };
+  });
+}
+
+function copyHelperExecutables(plan) {
+  for (const executable of plan) {
+    mkdirSync(dirname(executable.destination), { recursive: true });
+    cpSync(executable.source, executable.destination);
+    chmodSync(executable.destination, 0o755);
+  }
+}
+
+// Inside-out: each bare executable carries its own signature before the bundle
+// that contains it is sealed. A bundle signature does not sign loose Mach-O
+// files in Contents/Helpers, and notarization rejects them unsigned.
+function signHelperExecutables(plan, identity, options) {
+  if (options.skipSign) return;
+  const signing = signingPolicy(identity);
+  for (const executable of plan) {
+    const args = ['--force'];
+    if (signing.hardenedRuntime) args.push('--options', 'runtime');
+    if (signing.timestamp) args.push('--timestamp');
+    args.push('--sign', signing.identity);
+    if (executable.entitlements) args.push('--entitlements', executable.entitlements);
+    args.push('--identifier', executable.identifier, executable.destination);
+
+    process.stdout.write(`==> Signing ${join(HELPER_EXECUTABLES_DIR, executable.name)} with ${signing.label}\n`);
+    runCommand('codesign', args, { stdio: 'inherit' });
+    runCommand('codesign', ['--verify', '--strict', executable.destination], { stdio: 'inherit' });
+  }
+}
+
 function planResourcesRecursively(app, bundlePath, context) {
   planAppResources(app, bundlePath, context);
+  planHelperExecutables(app, bundlePath, context);
   for (const helper of app.embeddedHelpers ?? []) {
     planResourcesRecursively(helper, helperBundlePath(bundlePath, helper), context);
   }
@@ -589,7 +688,8 @@ function resolveSigningIdentity(cliArgs, config) {
 
 export function shouldUseDeepSigning(app) {
   return (app.embeddedHelpers?.length ?? 0) === 0
-    && normalizeFrameworkPaths(app).length === 0;
+    && normalizeFrameworkPaths(app).length === 0
+    && normalizeHelperExecutables(app).length === 0;
 }
 
 export function signingPolicy(identity) {
@@ -680,10 +780,14 @@ export function buildAppBundle(app, bundlePath, args, context, tempRoots, nested
 
   embedFrameworks(app, contentsDir, executablePath, context);
 
+  const helperExecutables = planHelperExecutables(app, bundlePath, context);
+  copyHelperExecutables(helperExecutables);
+
   for (const helper of app.embeddedHelpers ?? []) {
     buildAppBundle(helper, helperBundlePath(bundlePath, helper), args, context, tempRoots, true);
   }
 
+  signHelperExecutables(helperExecutables, context.signingIdentity, args);
   signEmbeddedFrameworks(bundlePath, app, context.signingIdentity, args);
   const appForSigning = { ...app, executableName, entitlementsPath: rel(context.configDir, app.entitlements) };
   signAppBundle(bundlePath, appForSigning, context.signingIdentity, args);
