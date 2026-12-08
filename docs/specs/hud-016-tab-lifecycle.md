@@ -309,10 +309,19 @@ and, for browser tabs, the parts in section 6a.
 
 A browser tab is a guest that shows any web page: an agent's dev server, docs,
 the app being built. HudsonKit provides the parts every app would write the
-same way. The app keeps its tab kind, its partition and what it does with a
-picked element.
+same way. The app chooses what it does with a picked element, and can keep
+its own tab id and partition by passing them to `browserTabApp`.
 
-**The view (`hudsonkit/browser`).** `<BrowserView url partition>` draws a
+**The view (`@hudsonkit/electron/browser`).** The view ships in the Electron
+package, not in `hudsonkit`: it needs a `<webview>`, and a web build that
+imports `hudsonkit` must not reach the Electron path. `hudsonkit/browser`
+shipped in 0.6.0 and was removed in 0.7.0. The view reads its platform
+adapter and its tab through `hudsonkit/context`, whose import graph is React
+only. `browserTabApp(options?)` wraps the view as a tab app that an Electron
+app adds to its `TabArea`'s `apps`; its params are `{ url }`, and it sleeps
+and restores from them. Core has no built-in browser tab.
+
+`<BrowserView url partition>` draws a
 toolbar (back, forward, reload or stop, an address bar) above the guest. The
 address bar takes a URL, a host, a port (`5173` opens
 `http://localhost:5173/`) or `host:port`. It never loads another scheme.
@@ -325,7 +334,11 @@ Markdown for a chat.
 
 **Main (`installBrowser` in `@hudsonkit/electron`).** It serves the
 `hudson.browser` channel to the page that owns the guest, and only to that
-page:
+page. Its tab app id and partition default to `browserTabApp()`'s
+(`hudson.browser`, `persist:hudson-browser`). In an Electron window without a
+guest policy or without `installBrowser`, the view names the missing piece
+and logs it once with `console.error`, instead of showing a page that never
+loads. The channel:
 
 - `capture`: a PNG of the page or a rectangle, scaled down until it fits a
   byte budget (2 MB by default).

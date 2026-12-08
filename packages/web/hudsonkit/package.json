@@ -1,6 +1,6 @@
 {
   "name": "hudsonkit",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "HudsonKit SDK for building apps with Provider + Slots + Hooks.",
   "license": "Apache-2.0",
   "type": "module",
@@ -74,11 +74,6 @@
       "types": "./dist/theme-script.d.ts",
       "import": "./dist/theme-script.js",
       "default": "./dist/theme-script.js"
-    },
-    "./browser": {
-      "types": "./dist/browser.d.ts",
-      "import": "./dist/browser.js",
-      "default": "./dist/browser.js"
     },
     "./bridge-protocol": {
       "types": "./dist/bridge-protocol.d.ts",

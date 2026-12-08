@@ -52,7 +52,7 @@
   },
   "peerDependencies": {
     "electron": ">=35",
-    "hudsonkit": ">=0.6.1 <0.8.0",
+    "hudsonkit": ">=0.7.0 <0.8.0",
     "react": "^19.0.0"
   },
   "peerDependenciesMeta": {

@@ -170,7 +170,7 @@
       },
       "peerDependencies": {
         "electron": ">=35",
-        "hudsonkit": ">=0.6.0 <0.8.0",
+        "hudsonkit": ">=0.7.0 <0.8.0",
         "react": "^19.0.0",
       },
       "optionalPeers": [
@@ -179,7 +179,7 @@
     },
     "packages/web/hudsonkit": {
       "name": "hudsonkit",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "bin": {
         "hudsonkit": "./bin/hudsonkit.mjs",
       },
