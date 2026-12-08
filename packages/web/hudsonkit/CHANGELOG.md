@@ -6,22 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Deprecated
+## [0.7.0] - 2026-12-07
 
-- `hudsonkit/browser` is deprecated and is removed in 0.7. Use
-  `@hudsonkit/electron/browser` (`BrowserView`, `browserTabApp`) instead.
-  Until then the two copies are kept identical, apart from imports, by a
-  parity test in `@hudsonkit/electron`.
+### Removed
 
-### Fixed
+- **Breaking:** remove the `hudsonkit/browser` subpath (added in 0.6.0). The
+  browser view moved to `@hudsonkit/electron/browser`, whose first published
+  version ships with this release. The 0.6.0 subpath broke pure web builds:
+  it reached the Electron `<webview>` path from a package that web apps also
+  install.
 
-- `BrowserView` in an Electron window says which setup piece is missing (a
-  guest policy on the window, `installBrowser` in main, or a host bridge),
-  instead of showing a page that never loads.
+  To migrate:
 
-### License
+  1. Install `@hudsonkit/electron` next to `hudsonkit` (`hudsonkit` is its
+     peer, `>=0.7.0 <0.8.0`).
+  2. In main, call `installBrowser({ bridge })` and pass `guests: {}` to
+     `createHudsonWindow`.
+  3. In the page, add `browserTabApp()` from `@hudsonkit/electron/browser` to
+     your `TabArea`'s `apps`, or import `BrowserView` from there for a custom
+     placement. The address and chat-text helpers (`normalizeAddress`,
+     `displayAddress`, `isLocalUrl`, `DUCKDUCKGO_SEARCH`, `describeGrab`,
+     `describeConsoleEntries`) moved with it, under the same names.
+  4. Keep `@hudsonkit/electron/browser` out of web builds: import it only on
+     the Electron path.
 
-- Release project-owned source under Apache-2.0, replacing FSL-1.1-MIT. Previously published versions retain their included license.
+  To keep tabs saved by your own browser tab app, pass its id and partition:
+  `browserTabApp({ id: 'my-browser', partition: 'persist:hudson-my-browser' })`.
+  The `hudson.browser` channel types stay in `hudsonkit/bridge-protocol`.
 
 ### Added
 
@@ -32,6 +43,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and its tab without pulling in the workspace UI and its optional peers.
   The contexts are the same objects `hudsonkit` and `hudsonkit/workspace`
   use.
+
+## [0.6.0] - 2026-12-07
+
+### Added
+
+- Add the `hudsonkit/browser` subpath (#303). `<BrowserView url partition>`
+  shows a web page in a tab, with an address bar (port shorthand, omnibox
+  suggestions), back, forward, reload and stop, a DevTools toggle, a console
+  error popover, find in page, viewport presets, zoom, crash recovery, an
+  agent-driver banner with takeover, and element, region and page grab.
+  It needs an Electron renderer whose main process runs `installBrowser` from
+  `@hudsonkit/electron`; anywhere else it renders a placeholder. The subpath
+  also exports `normalizeAddress`, `displayAddress`, `isLocalUrl`,
+  `DUCKDUCKGO_SEARCH`, `describeGrab` and `describeConsoleEntries`.
+  Removed in 0.7.0; see above.
+- Add the `hudson.browser` app channel to `hudsonkit/bridge-protocol`:
+  `HUDSON_BROWSER_CHANNEL` and the `HudsonBrowserRequest`,
+  `HudsonBrowserEvent`, `HudsonGrabPayload`, `HudsonGrabResult`,
+  `HudsonGrabKind`, `HudsonBrowserDriver`, `HudsonBrowserCapture`,
+  `HudsonBrowserRect` and `HudsonDevToolsMode` types.
+- Add `visibility`, `hold` and `release` requests to the `hudson.guests`
+  channel, and `debugger`, `visible` and `holds` fields to `HudsonGuestState`.
+
+### Fixed
+
+- Tabs opened before a `TabArea` store finishes loading now open on top of the
+  restored tabs instead of being replaced by them. Seed tabs are skipped when
+  an early open exists.
+
+### Notes
+
+- A pure web build should not import `hudsonkit/browser`. Import it only on
+  the Electron path, for example with a dynamic import behind a host check.
+
+## 0.3.4 to 0.6.0 (not yet sorted by version)
+
+These changes shipped in versions 0.3.4 to 0.6.0, which have no entries of
+their own yet. Each should move to the version that shipped it.
+
+### License
+
+- Release project-owned source under Apache-2.0, replacing FSL-1.1-MIT. Previously published versions retain their included license.
+
+### Added
+
 - Add the framework-free `hudsonkit/agent-composer` and
   `hudsonkit/agent-composer/styles` subpaths, with controlled composer and
   runtime-picker APIs for attachments, context actions, send/queue/steer/stop,

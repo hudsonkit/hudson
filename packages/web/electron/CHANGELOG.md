@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-The first published version. Until now the package was `private`, and apps
+## [0.1.0] - 2026-12-07
+
+The first published version, released with `hudsonkit` 0.7.0. Until now the package was `private`, and apps
 used it from a Hudson checkout.
 
 ### Entries
@@ -18,7 +20,8 @@ used it from a Hudson checkout.
 
 ### Added
 
-- `./browser`: the page side of browser tabs, moved from `hudsonkit/browser`.
+- `./browser`: the page side of browser tabs, moved from `hudsonkit/browser`
+  (removed in `hudsonkit` 0.7.0).
   - `browserTabApp(options?)`: a ready-made tab app for a `TabArea`'s `apps`.
     Its params are `{ url }`, it sleeps and restores from them, and it takes
     `partition`, `suggestions`, `onGrab`, `onSendConsole`, `onVisit`,
@@ -46,8 +49,8 @@ used it from a Hudson checkout.
   (`createHudsonWindow` without `guests`), main doesn't run `installBrowser`,
   or the page has no host bridge. Each reason is logged once with
   `console.error`.
-- `hudsonkit` is now a peer dependency (`>=0.6.1 <0.8.0`), not a regular
-  dependency. 0.6.1 is the first version with `hudsonkit/context`. The page
+- `hudsonkit` is now a peer dependency (`>=0.7.0 <0.8.0`), not a regular
+  dependency. 0.7.0 is the first version with `hudsonkit/context`. The page
   and the Electron entries must share the app's single copy of `hudsonkit`,
   or `PlatformContext` and the tab contexts split. Install `hudsonkit` next to
   this package.
