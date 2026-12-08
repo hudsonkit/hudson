@@ -11,6 +11,11 @@ export default defineConfig({
   // apps/web/test/** and packages/**/__tests__ (the 351-test baseline). Without
   // this, __dirname=apps/web would silently drop the packages tests.
   root: repoRoot,
+  // Every package builds JSX with the automatic runtime (tsconfig "react-jsx").
+  // Vite doesn't read tsconfig for files under node_modules, and with
+  // preserveSymlinks hudsonkit's source is reached as node_modules/hudsonkit/src,
+  // so without this its JSX compiles to React.createElement with no React in scope.
+  esbuild: { jsx: 'automatic' },
   test: {
     environment: 'jsdom',
     setupFiles: [resolve(appDir, 'test/setup.ts')],
