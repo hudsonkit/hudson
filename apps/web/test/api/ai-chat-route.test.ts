@@ -88,3 +88,18 @@ describe('AI chat reasoning effort', () => {
     expect(mockStreamUI).not.toHaveBeenCalled();
   });
 });
+
+describe('AI chat request trust', () => {
+  it.each([
+    ['http://192.0.2.1:3500', 'http://192.0.2.1:3500'],
+    ['http://localhost:3500', 'https://example.org'],
+  ])('rejects a request to %s from %s before reading the body', async (target, origin) => {
+    const req = new Request(target + '/api/ai/chat', {
+      method: 'POST',
+      headers: { origin, 'content-type': 'text/plain' },
+      body: JSON.stringify({ provider: 'chatgpt', messages: [] }),
+    });
+    expect((await POST(req)).status).toBe(403);
+    expect(req.bodyUsed).toBe(false);
+  });
+});

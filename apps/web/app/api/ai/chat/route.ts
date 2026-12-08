@@ -1,3 +1,4 @@
+import { rejectUntrustedLocalRequest } from '@/app/lib/localRequestGuard';
 import { createPiAiBackend, type PiAiUIRequest } from '@hudsonkit/ai/pi-ai';
 import { streamFromCLI } from './cli';
 import { DEFAULT_MODELS, loadCredentials } from '../providers';
@@ -29,6 +30,9 @@ function parseReasoningEffort(value: unknown): ReasoningEffort | undefined | nul
 }
 
 export async function POST(req: Request) {
+  const rejected = rejectUntrustedLocalRequest(req);
+  if (rejected) return rejected;
+
   const {
     messages,
     toolset,

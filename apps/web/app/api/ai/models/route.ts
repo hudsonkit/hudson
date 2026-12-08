@@ -1,3 +1,4 @@
+import { rejectUntrustedLocalRequest } from '@/app/lib/localRequestGuard';
 import { NextResponse } from 'next/server';
 import { registryModelOptions, availableCopilotOptions } from '@/app/lib/ai-model-catalog';
 import { fetchCopilotChatModels } from '../copilot-auth';
@@ -35,6 +36,9 @@ async function localProviders(registry: AISelectOption[]) {
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
+  const rejected = rejectUntrustedLocalRequest(req);
+  if (rejected) return rejected;
+
   const provider = new URL(req.url).searchParams.get('provider') ?? 'copilot';
   const local = await localProviders(registryModelOptions());
   const registry = [...registryModelOptions(), ...local.options];
