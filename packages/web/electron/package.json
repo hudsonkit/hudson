@@ -1,7 +1,7 @@
 {
   "name": "@hudsonkit/electron",
   "version": "0.1.0",
-  "description": "Electron window, menu, preload and bridge relay for HudsonKit apps. Electron is the UI; long-running work stays in a separate host process.",
+  "description": "Electron window, menu, preload, bridge relay and browser tabs for HudsonKit apps. Electron is the UI; long-running work stays in a separate host process.",
   "keywords": [
     "hudsonkit",
     "electron",
@@ -22,7 +22,11 @@
       "import": "./dist/preload-api.js",
       "require": "./dist/preload-api.cjs"
     },
-    "./preload.cjs": "./dist/preload.cjs"
+    "./preload.cjs": "./dist/preload.cjs",
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "import": "./dist/browser.js"
+    }
   },
   "files": [
     "dist",
@@ -42,16 +46,28 @@
     "build": "tsup",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "check:consumer": "bun scripts/check-packed-consumer.ts",
     "example": "electron example/main.mjs",
     "example:guests": "electron example/guests.mjs"
   },
   "peerDependencies": {
     "electron": ">=35",
-    "hudsonkit": ">=0.6.0 <0.8.0"
+    "hudsonkit": ">=0.6.1 <0.8.0",
+    "react": "^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
   },
   "devDependencies": {
-    "hudsonkit": "workspace:*",
+    "@testing-library/react": "^16.3.2",
+    "@types/react": "^19",
     "electron": "44.9.3",
+    "hudsonkit": "workspace:*",
+    "jsdom": "^28.1.0",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
     "tsup": "^8.0.0",
     "typescript": "5.9.3",
     "vitest": "^4.0.18"

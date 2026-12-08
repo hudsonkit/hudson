@@ -301,6 +301,23 @@ describe('browser guests', () => {
   });
 });
 
+describe('installBrowser defaults', () => {
+  it("takes browserTabApp's partition and app id when the app names neither", async () => {
+    const b = fakeBridge();
+    const win = new E.BrowserWindow();
+    installGuests(win as never, b.bridge, {});
+    browser = installBrowser({ bridge: b.bridge });
+    const page = attach(win.webContents, 'persist:hudson-browser');
+    attach(win.webContents, 'persist:hudson-browser-2');
+    attach(win.webContents, 'persist:hudson-watch');
+    expect(browser.guests().map((g) => g.guestId)).toEqual([page.id]);
+    const opened = browser.open('https://docs.test/');
+    expect(b.sent).toEqual([{ command: 'tabs.open', args: { request: { appId: 'hudson.browser', params: { url: 'https://docs.test/' } } } }]);
+    const next = attach(win.webContents, 'persist:hudson-browser', 'https://docs.test/');
+    await expect(opened).resolves.toMatchObject({ guestId: next.id });
+  });
+});
+
 describe('browser relay', () => {
   let dir: string;
   let relay: HudsonBrowserRelay | null = null;

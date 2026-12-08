@@ -37,8 +37,10 @@ import {
   type ReactNode,
 } from 'react';
 import { usePlatform } from '../platform/PlatformContext';
+import type { PlatformChannelBridge } from '../platform/types';
 import {
   HUDSON_BROWSER_CHANNEL,
+  HUDSON_ELECTRON_GLOBAL,
   HUDSON_GUESTS_CHANNEL,
   type HudsonBrowserDriver,
   type HudsonBrowserEvent,
@@ -170,7 +172,82 @@ function filterSuggestions(suggestions: readonly BrowserSuggestion[] | undefined
   return matches;
 }
 
+/** Why browser tabs can't work in this window, in words a developer can act on. */
+const NOT_GUEST_WINDOW = "This window can't show web pages: it was created without a guest policy. Pass `guests` to createHudsonWindow (HUD-016 §6).";
+const NO_BRIDGE = 'There is no host bridge: give the app an Electron platform adapter (createElectronAdapter) in <PlatformProvider>.';
+const NOT_INSTALLED = "The main process doesn't serve browser tabs: call installBrowser({ bridge }) before the window loads.";
+
+type BrowserSupport = { state: 'web' } | { state: 'checking' } | { state: 'ready' } | { state: 'unavailable'; reason: string };
+
+const reported = new Set<string>();
+
+function isElectronPage(): boolean {
+  return typeof window !== 'undefined' && HUDSON_ELECTRON_GLOBAL in window;
+}
+
+/**
+ * Whether this window can show a browser tab. Outside Electron the answer is
+ * a placeholder. Inside Electron, a missing `<webview>` tag, host bridge,
+ * `installBrowser` or guest policy is a setup error: say which, loudly, rather
+ * than show a page that never loads.
+ */
+function useBrowserSupport(channels: PlatformChannelBridge | undefined): BrowserSupport {
+  const [webview] = useState(isElectronWebviewAvailable);
+  const [support, setSupport] = useState<BrowserSupport>(() => {
+    if (!webview) return isElectronPage() ? { state: 'unavailable', reason: NOT_GUEST_WINDOW } : { state: 'web' };
+    return channels ? { state: 'checking' } : { state: 'unavailable', reason: NO_BRIDGE };
+  });
+  useEffect(() => {
+    if (!webview || !channels) return;
+    let live = true;
+    const settle = (next: BrowserSupport) => {
+      if (live) setSupport(next);
+    };
+    channels
+      .has(HUDSON_BROWSER_CHANNEL)
+      .then(async (served) => {
+        if (!served) return settle({ state: 'unavailable', reason: NOT_INSTALLED });
+        // Main answers only for a window it installed a guest policy in.
+        await channels.channel(HUDSON_GUESTS_CHANNEL).request({ op: 'list' });
+        settle({ state: 'ready' });
+      })
+      .catch((error: unknown) => {
+        const detail = error instanceof Error ? error.message : String(error);
+        settle({ state: 'unavailable', reason: `${NOT_GUEST_WINDOW} (${detail})` });
+      });
+    return () => {
+      live = false;
+    };
+  }, [webview, channels]);
+  useEffect(() => {
+    if (support.state !== 'unavailable' || reported.has(support.reason)) return;
+    reported.add(support.reason);
+    console.error(`BrowserView: ${support.reason}`);
+  }, [support]);
+  return support;
+}
+
 export function BrowserView(props: BrowserViewProps) {
+  const support = useBrowserSupport(usePlatform().channels);
+  const { className, style } = props;
+  if (support.state === 'ready') return <BrowserViewReady {...props} />;
+  if (support.state === 'checking') return <div className={className} style={{ ...fill, ...style }} />;
+  if (support.state === 'web') {
+    return (
+      <div className={className} style={{ ...fill, ...centered, ...style }}>
+        <span style={{ color: color('muted-foreground'), fontSize: 12 }}>Web pages open in the desktop app.</span>
+      </div>
+    );
+  }
+  return (
+    <div className={className} style={{ ...fill, ...centered, flexDirection: 'column', gap: 8, padding: 24, ...style }} role="alert">
+      <div style={{ fontSize: 13, fontWeight: 600, color: color('foreground') }}>{"Browser tabs aren't set up in this window"}</div>
+      <div style={{ fontSize: 11, color: color('muted-foreground'), maxWidth: 480, textAlign: 'center', overflowWrap: 'anywhere' }}>{support.reason}</div>
+    </div>
+  );
+}
+
+function BrowserViewReady(props: BrowserViewProps) {
   const {
     url,
     partition,
@@ -226,7 +303,6 @@ export function BrowserView(props: BrowserViewProps) {
   const shown = useRef(url);
   const latest = useRef({ onNavigate, onTitle, onFavicon, onVisit });
   latest.current = { onNavigate, onTitle, onFavicon, onVisit };
-  const [supported] = useState(isElectronWebviewAvailable);
 
   const visibleSuggestions = useMemo(
     () => (address === null ? [] : filterSuggestions(suggestions, address, current)),
@@ -620,14 +696,6 @@ export function BrowserView(props: BrowserViewProps) {
     onSendConsole(consoleEntries, { url: current, title: pageTitle });
     setConsoleOpen(false);
   };
-
-  if (!supported) {
-    return (
-      <div className={className} style={{ ...fill, ...centered, ...style }}>
-        <span style={{ color: color('muted-foreground'), fontSize: 12 }}>Web pages open in the desktop app.</span>
-      </div>
-    );
-  }
 
   return (
     <div

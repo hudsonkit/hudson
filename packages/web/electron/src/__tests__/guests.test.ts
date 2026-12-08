@@ -186,6 +186,18 @@ describe('createHudsonWindow guests', () => {
     expect((Window.last!.options.webPreferences as Record<string, unknown>).webviewTag).toBe(true);
   });
 
+  it("gives a window without a guest policy no guests, which is how a browser tab knows it can't load", () => {
+    const { bridge, channels } = fakeBridge();
+    createHudsonWindow({ bridge, guests: {} });
+    const withGuests = Window.last!;
+    createHudsonWindow({ bridge });
+    const without = Window.last!;
+    expect((without.options.webPreferences as Record<string, unknown>).webviewTag).toBe(false);
+    const list = (sender: unknown) => channels.get(HUDSON_GUESTS_CHANNEL)!({ op: 'list' }, sender as never);
+    expect(list(withGuests.webContents)).toEqual([]);
+    expect(() => list(without.webContents)).toThrow('This page has no guests');
+  });
+
   it('needs a bridge for guests', () => {
     expect(() => createHudsonWindow({ guests: {} })).toThrow('guests needs a bridge');
   });

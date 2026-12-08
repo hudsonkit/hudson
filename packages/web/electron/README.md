@@ -43,10 +43,58 @@ If your app has its own preload, call `exposeHudsonBridge()` from `@hudsonkit/el
 
 ### Browser tabs
 
-```ts
-import { installBrowser, serveBrowserRelay } from '@hudsonkit/electron/main';
+Three pieces: `installBrowser` in main, a window with a guest policy, and `browserTabApp()` in the page.
 
-const browser = installBrowser({ bridge, partitions: (p) => p === 'persist:hudson-myapp-browser', appId: 'myapp-browser' });
+```ts
+// main
+import { app } from 'electron';
+import { createHudsonBridge, createHudsonWindow, installBrowser } from '@hudsonkit/electron/main';
+
+const bridge = createHudsonBridge({ /* activities, channels */ });
+
+app.whenReady().then(() => {
+  // Serves capture, grab and takeover on the `hudson.browser` channel. Defaults: partition
+  // `persist:hudson-browser`, tab app `hudson.browser`, which match browserTabApp()'s.
+  installBrowser({ bridge });
+  // `guests` lets this window host <webview> tabs. Without it there is no <webview> tag in the
+  // window, and a browser tab says so instead of loading.
+  createHudsonWindow({ url: process.env.DEV_URL, file: 'out/index.html', bridge, guests: {} });
+});
+```
+
+```tsx
+// page
+import { createElectronAdapter, PlatformProvider } from 'hudsonkit';
+import { TabArea } from 'hudsonkit/workspace';
+import { browserTabApp } from '@hudsonkit/electron/browser';
+
+const browser = browserTabApp(); // options: partition, suggestions, onGrab, onSendConsole, useOptions, …
+
+<PlatformProvider adapter={createElectronAdapter()}>
+  <TabArea apps={[...apps, browser]} />
+</PlatformProvider>;
+
+// Open a page: tabs.open({ appId: browser.id, params: { url: 'https://example.com/' } })
+```
+
+A browser tab is an ordinary tab app: it restores, sleeps and wakes from its `{ url }` params. To put a page somewhere
+else (a side pane, a split), render `<BrowserView url partition />` from the same entry yourself. A custom partition
+must be one `installBrowser`'s `partitions` accepts, and a custom app id must match its `appId`.
+
+When the window can't host a browser tab, the tab shows which piece is missing and logs it with `console.error`: no
+guest policy on the window, no `installBrowser` in main, or no host bridge in the page.
+
+**Web builds.** `@hudsonkit/electron/browser` is for code that runs in Electron. An app whose page also ships as a
+plain web build should import it only from its desktop entry, or alias it to a stub in the web build, so the web build
+never resolves `@hudsonkit/electron`. The channel types (`HudsonGrabPayload`, `HUDSON_BROWSER_CHANNEL`, …) are in
+`hudsonkit/bridge-protocol`, which web code may import.
+
+### Agents in browser tabs
+
+```ts
+import { serveBrowserRelay } from '@hudsonkit/electron/main';
+
+const browser = installBrowser({ bridge });
 const relay = await serveBrowserRelay({
   browser,
   socketPath: join(app.getPath('userData'), 'browser-relay.sock'),
@@ -55,10 +103,8 @@ const relay = await serveBrowserRelay({
 });
 ```
 
-`installBrowser` serves page capture, element and area grabs, and takeover to the page that shows the tab.
 `serveBrowserRelay` lets a host process drive the tabs over the Chrome DevTools Protocol, with no remote-debugging
-port. The page side is `<BrowserView>` from `hudsonkit/browser`.
-[HUD-016 §6a](../../../docs/specs/hud-016-tab-lifecycle.md) has the details.
+port. [HUD-016 §6a](../../../docs/specs/hud-016-tab-lifecycle.md) has the details.
 
 ## Page
 
@@ -77,6 +123,19 @@ The adapter finds the preload bridge, and wires up:
 
 The same page code runs under WKWebView, through `createWebKitAdapter()` and `HudWebBridge`, and on the plain web,
 where these bridges don't exist.
+
+## Checks
+
+```bash
+bun run test             # main, preload and page halves, against hudsonkit's source
+bun run typecheck
+bun run check:consumer   # packs hudsonkit and this package, and builds throwaway apps outside the repo
+```
+
+`check:consumer` builds three apps with no monorepo aliases or hoisting. A web-only app must build without this package
+and contain no browser view code. An app that imports only `./browser` must build without hudsonkit's optional peers.
+An app with a `TabArea` and `browserTabApp()` must build, and in jsdom its tab must read its URL, which proves the
+page and hudsonkit share one copy of each context. It needs the npm registry or bun's cache.
 
 ## Example
 

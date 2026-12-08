@@ -157,8 +157,13 @@
       "name": "@hudsonkit/electron",
       "version": "0.1.0",
       "devDependencies": {
+        "@testing-library/react": "^16.3.2",
+        "@types/react": "^19",
         "electron": "44.9.3",
         "hudsonkit": "workspace:*",
+        "jsdom": "^28.1.0",
+        "react": "19.2.3",
+        "react-dom": "19.2.3",
         "tsup": "^8.0.0",
         "typescript": "5.9.3",
         "vitest": "^4.0.18",
@@ -166,7 +171,11 @@
       "peerDependencies": {
         "electron": ">=35",
         "hudsonkit": ">=0.6.0 <0.8.0",
+        "react": "^19.0.0",
       },
+      "optionalPeers": [
+        "react",
+      ],
     },
     "packages/web/hudsonkit": {
       "name": "hudsonkit",

@@ -34,13 +34,14 @@ import type { HudsonBridge } from './bridge';
 import { clearMarkerScript, GRAB_CANCEL_SCRIPT, GRAB_WORLD_ID, grabScript, reactInfoScript } from './grab-script';
 import { clampGrabPayload } from './grab';
 import { createBrowserPipController } from './browser-pip';
+import { BROWSER_TAB_APP_ID, DEFAULT_BROWSER_PARTITION } from './browser-defaults';
 import { allGuests, findGuest, guestRegistryFor, isWebUrl, onGuestAttached, type HudsonGuestAttached } from './guests';
 
 export interface HudsonBrowserOptions {
   bridge: HudsonBridge;
-  /** The partitions whose guests are browser guests. */
-  partitions: (partition: string) => boolean;
-  /** The tab app that shows one browser page. `open` asks the shell for one with `{ url }` params. */
+  /** The partitions whose guests are browser guests. Default: only `persist:hudson-browser`, browserTabApp's default. */
+  partitions?: (partition: string) => boolean;
+  /** The tab app that shows one browser page. `open` asks the shell for one with `{ url }` params. Default `hudson.browser`, browserTabApp's default. */
   appId?: string;
   /** Open a page for a host process. Default: `tabs.open` for `appId` in the focused window. */
   openTab?: (url: string) => void;
@@ -112,11 +113,13 @@ let installed: HudsonBrowser | null = null;
 export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
   if (installed) throw new Error('installBrowser: already installed; dispose it first.');
   const { bridge } = options;
+  const partitions = options.partitions ?? ((partition: string) => partition === DEFAULT_BROWSER_PARTITION);
+  const appId = options.appId ?? BROWSER_TAB_APP_ID;
   const maxBytes = options.maxCaptureBytes ?? DEFAULT_MAX_CAPTURE;
   const owners = new Map<number, Owner>();
   const grabbing = new Set<number>();
 
-  const isBrowser = (guest: { state: Readonly<HudsonGuestState> } | undefined) => !!guest && options.partitions(guest.state.partition);
+  const isBrowser = (guest: { state: Readonly<HudsonGuestState> } | undefined) => !!guest && partitions(guest.state.partition);
 
   const browserGuest = (guestId: number): HudsonGuestAttached => {
     const guest = findGuest(guestId);
@@ -392,7 +395,6 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
   }
 
   function defaultOpenTab(url: string): void {
-    if (!options.appId) throw new Error('installBrowser: open needs appId or openTab');
     const windows = [BrowserWindow.getFocusedWindow(), ...BrowserWindow.getAllWindows()].filter(
       (w): w is BrowserWindow => !!w && !w.isDestroyed() && !!guestRegistryFor(w.webContents),
     );
@@ -400,7 +402,7 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
     if (!win) throw new Error('No window can show a browser tab');
     if (win.isMinimized()) win.restore();
     win.show();
-    bridge.send('tabs.open', { request: { appId: options.appId, params: { url } } }, win.webContents);
+    bridge.send('tabs.open', { request: { appId, params: { url } } }, win.webContents);
   }
 
   function open(url: string, timeoutMs = 10_000): Promise<HudsonGuestState> {

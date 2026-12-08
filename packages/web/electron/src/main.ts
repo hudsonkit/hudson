@@ -31,6 +31,7 @@ export type {
   HudsonGuestRegistry,
 } from './guests';
 export { capturePng, installBrowser, isBlockedCdpMethod } from './browser';
+export { BROWSER_TAB_APP_ID, DEFAULT_BROWSER_PARTITION } from './browser-defaults';
 export type { HudsonBrowser, HudsonBrowserOptions, HudsonDebuggerLease } from './browser';
 export { HUDSON_BROWSER_RELAY_VERSION, serveBrowserRelay } from './browser-relay';
 export type { HudsonBrowserRelay, HudsonBrowserRelayInfo, HudsonBrowserRelayOptions } from './browser-relay';
