@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { terminalThemeById, xtermThemeFor } from '../src/components/terminalThemes';
 import { useTerminalRelay, type TerminalRelayHandle, type UseTerminalRelayOptions } from '../src/hooks/useTerminalRelay';
 import {
   HUDSON_TERMINAL_VOICE_TRANSCRIPT_EVENT,
@@ -752,5 +753,22 @@ describe('TerminalRelay sizing and weight', () => {
 
     rerender(<TerminalRelay relay={relay} renderer="dom" />);
     await waitFor(() => expect(term.options.fontWeight).toBe('normal'));
+  });
+
+  it('draws with a named Hudson theme and falls back to colorScheme', async () => {
+    const { relay } = createRelay();
+    const { rerender } = render(<TerminalRelay relay={relay} renderer="dom" themeId="jade-night" />);
+    await waitFor(() => expect(terminalMock.instances.length).toBeGreaterThan(0));
+    const term = terminalMock.instances.at(-1)!;
+    const jade = terminalThemeById('jade-night')!;
+    expect(term.options.theme).toEqual(xtermThemeFor(jade));
+    expect((term.options.theme as Record<string, string>).brightWhite).toBe(jade.ansi[15]);
+
+    rerender(<TerminalRelay relay={relay} renderer="dom" themeId="blueprint" />);
+    await waitFor(() => expect((term.options.theme as Record<string, string>).background).toBe('#f3f8ff'));
+    expect(term.options.minimumContrastRatio).toBe(4.5);
+
+    rerender(<TerminalRelay relay={relay} renderer="dom" themeId="no-such-theme" colorScheme="dark" />);
+    await waitFor(() => expect((term.options.theme as Record<string, string>).background).toBe('#091112'));
   });
 });

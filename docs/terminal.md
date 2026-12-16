@@ -167,6 +167,19 @@ themes its users or agents define next to these and pass any of them to
 `HudTerminalAppearance`. Termini loads the theme into Ghostty's config, so a
 program that resets its colors returns to the theme, not to Ghostty's defaults.
 
+The web package carries the same themes, with the same ids and colors, for
+xterm terminals. `TerminalRelay` takes the id; a test fails if the web colors
+drift from the Swift ones.
+
+```tsx
+import { HUD_TERMINAL_THEMES, TerminalRelay } from 'hudsonkit/terminal';
+
+<TerminalRelay relay={relay} themeId={storedID} />
+```
+
+With no id, or an id it doesn't know, `TerminalRelay` keeps its own light and
+dark palettes and follows `colorScheme`.
+
 The out-of-process terminal worker that used to live here as HudsonTerminal's
 IPC files and `Tools/TerminalWorker` is now Termini's `TerminiWorker` library
 and `Tools/TerminiWorker`.

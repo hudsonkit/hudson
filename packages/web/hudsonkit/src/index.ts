@@ -187,6 +187,8 @@ export type {
   TerminalRendererPreference,
   TerminalRendererState,
 } from './components/TerminalRelay';
+export { HUD_TERMINAL_THEMES, terminalThemeById, xtermThemeFor } from './components/terminalThemes';
+export type { HudTerminalTheme, HudTerminalThemeId } from './components/terminalThemes';
 
 // Utilities
 export {
