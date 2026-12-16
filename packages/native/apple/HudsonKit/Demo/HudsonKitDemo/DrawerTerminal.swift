@@ -27,7 +27,7 @@ struct DrawerTerminal: View {
 private struct DirectTerminiProbe: View {
     @State private var workspace = TerminiLocalPTYWorkspace()
     @State private var appearance = TerminiTerminalAppearance(
-        theme: .midnightBloom,
+        theme: HudTerminalThemes.midnightBloom,
         fontSize: 13
     )
 

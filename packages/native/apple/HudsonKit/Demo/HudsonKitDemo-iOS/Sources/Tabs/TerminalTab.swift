@@ -2,13 +2,14 @@
 import SwiftUI
 import HudsonUI
 import HudsonUIKeyboard
+import HudsonTerminal
 import Termini
 
 /// Theme Playground — live Termini Ghostty surface up top, theme picker
 /// and ANSI swatch grid below. Themes swap live and re-render the buffer
 /// using the new palette.
 struct TerminalTab: View {
-    @State private var selectedTheme: TerminiTerminalTheme = .midnightBloom
+    @State private var selectedTheme: TerminiTerminalTheme = HudTerminalThemes.midnightBloom
     @State private var controller = TerminiTerminalController()
     @State private var demoTick: Int = 0
     @State private var keyboardPresetID = HudMiniKeyboardPreset.terminal.id
@@ -196,7 +197,7 @@ struct TerminalTab: View {
                 HudSectionLabel("THEME", tint: HudPalette.accent)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: HudSpacing.md) {
-                        ForEach(TerminiTerminalTheme.presets) { theme in
+                        ForEach(HudTerminalThemes.all) { theme in
                             themeChip(theme)
                         }
                     }
@@ -280,7 +281,7 @@ struct TerminalTab: View {
             VStack(alignment: .leading, spacing: HudSpacing.md) {
                 HudSectionLabel("TERMINI")
                 kv("Renderer", "GhosttyKit (live surface pending iOS fix)")
-                kv("Themes", "\(TerminiTerminalTheme.presets.count) curated presets")
+                kv("Themes", "\(HudTerminalThemes.all.count) Hudson themes")
                 kv("Mode", "SwiftUI preview · curation only")
             }
         }
