@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `hudsonkit/terminal` exports Hudson's seven terminal themes
+  (`HUD_TERMINAL_THEMES`, `terminalThemeById`, `xtermThemeFor`), with the
+  same ids and colors as `HudTerminalThemes` in HudsonKit. A test fails when
+  the web colors drift from the Swift ones.
+- `TerminalRelay` takes `themeId`. A known id sets the colors and overrides
+  `colorScheme`; no id or an unknown one keeps the current palettes. Nothing
+  changes for callers that don't pass it, so this fits a 0.7.x release and
+  `@hudsonkit/electron`'s `<0.8.0` peer range.
+
 ## [0.7.0] - 2026-12-07
 
 ### Removed
