@@ -82,9 +82,9 @@ public enum HudCanvasTerminalThemeID: String, CaseIterable, Codable, Identifiabl
         case .hudsonPaper:
             return .hudsonPaper
         case .jadeNight:
-            return .jadeNight
+            return HudTerminalThemes.jadeNight
         case .blueprint:
-            return .blueprint
+            return HudTerminalThemes.blueprint
         }
     }
 }

@@ -141,6 +141,49 @@ HudTerminalSurface(controller: controller, appearance: appearance)
 
 Default theme. Graphite background (`#0A0F14`), pale-ink foreground (`#E6EDF3`), emerald cursor (`#6CE5B1`), ANSI palette of cyan/teal/blue/emerald — never purple. Defined as a `TerminiTerminalTheme` extension so any Termini surface can adopt it.
 
+## Themes
+
+Hudson defines the terminal themes; the host app chooses one and may add its
+own; Termini applies it. `HudTerminalThemes` holds the themes Hudson ships:
+
+| Theme | `id` | Scheme |
+|-------|------|--------|
+| `graphite` | `hudson-graphite` | dark (default) |
+| `paper` | `hudson-paper` | light (default) |
+| `midnightBloom` | `midnight-bloom` | dark |
+| `emberGlow` | `ember-glow` | dark |
+| `jadeNight` | `jade-night` | dark |
+| `paperLantern` | `paper-lantern` | light |
+| `blueprint` | `blueprint` | light |
+
+```swift
+// List them in a picker, store the id, find it again later.
+let choices = HudTerminalThemes.all
+let theme = HudTerminalThemes.theme(id: storedID) ?? HudTerminalThemes.standard(for: .dark)
+```
+
+A theme is a plain `TerminiTerminalTheme` and is `Codable`, so a host can store
+themes its users or agents define next to these and pass any of them to
+`HudTerminalAppearance`. Termini loads the theme into Ghostty's config, so a
+program that resets its colors returns to the theme, not to Ghostty's defaults.
+
+The web package carries the same themes, with the same ids and colors, for
+xterm terminals. `TerminalRelay` takes the id; a test fails if the web colors
+drift from the Swift ones.
+
+```tsx
+import { HUD_TERMINAL_THEMES, TerminalRelay } from 'hudsonkit/terminal';
+
+<TerminalRelay relay={relay} themeId={storedID} />
+```
+
+With no id, or an id it doesn't know, `TerminalRelay` keeps its own light and
+dark palettes and follows `colorScheme`.
+
+The out-of-process terminal worker that used to live here as HudsonTerminal's
+IPC files and `Tools/TerminalWorker` is now Termini's `TerminiWorker` library
+and `Tools/TerminiWorker`.
+
 ## Notes
 
 - Keep the build flag off for apps that don't need a terminal — Termini pulls in NIO + NIOSSH.

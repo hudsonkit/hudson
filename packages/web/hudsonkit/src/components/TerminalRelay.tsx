@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -15,6 +16,7 @@ import {
 import type { TerminalRelayHandle } from '../hooks/useTerminalRelay';
 import { usePlatform } from '../platform/PlatformContext';
 import { useOptionalTheme } from '../theme/ThemeProvider';
+import { terminalThemeById, xtermThemeFor } from './terminalThemes';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -60,6 +62,12 @@ export interface TerminalRelayProps {
   style?: CSSProperties;
   /** Follow the Hudson theme by default, using terminal-specific ANSI palettes. */
   colorScheme?: TerminalColorScheme;
+  /**
+   * A Hudson terminal theme id (see `HUD_TERMINAL_THEMES`). A known id sets the
+   * colors and overrides `colorScheme`; no id or an unknown one leaves the
+   * colors to `colorScheme`.
+   */
+  themeId?: string | null;
   /** Key/value pairs shown in the disconnected state so users can see current config at a glance */
   configItems?: TerminalRelayConfigItem[];
   /** Called when the user clicks "Settings" in the disconnected overlay */
@@ -307,6 +315,7 @@ function TerminalRelayInner({
   className,
   style,
   colorScheme = 'auto',
+  themeId,
   configItems,
   onOpenSettings,
   onStartService,
@@ -340,12 +349,20 @@ function TerminalRelayInner({
   const [starting, setStarting] = useState(false);
   const { apiBaseUrl } = usePlatform();
   const themeContext = useOptionalTheme();
-  const resolvedColorScheme = colorScheme === 'auto'
-    ? (themeContext?.resolvedTheme === 'light' ? 'light' : 'dark')
-    : colorScheme;
-  const xtermTheme = resolvedColorScheme === 'light'
-    ? XTERM_CONSOLE_LIGHT_THEME
-    : XTERM_CONSOLE_DARK_THEME;
+  const namedTheme = terminalThemeById(themeId);
+  const resolvedColorScheme = namedTheme
+    ? namedTheme.colorScheme
+    : colorScheme === 'auto'
+      ? (themeContext?.resolvedTheme === 'light' ? 'light' : 'dark')
+      : colorScheme;
+  const xtermTheme = useMemo(
+    () => namedTheme
+      ? xtermThemeFor(namedTheme)
+      : resolvedColorScheme === 'light'
+        ? XTERM_CONSOLE_LIGHT_THEME
+        : XTERM_CONSOLE_DARK_THEME,
+    [namedTheme, resolvedColorScheme],
+  );
   const minimumContrastRatio = resolvedColorScheme === 'light' ? 4.5 : 3;
   const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
