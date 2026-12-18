@@ -211,11 +211,18 @@ targets.append(.testTarget(name: "HudsonConversationHostTests", dependencies: ["
 
 
 if voiceEnabled {
-    let siblingVox = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("vox").path
-    let localVoxDefault = nonEmptyEnv("LATTICES_VOX_SOURCE")
-        ?? (nonEmptyEnv("LATTICES_HUDSON_SOURCE") != "git"
-            && FileManager.default.fileExists(atPath: siblingVox + "/Package.swift") ? siblingVox : nil)
+    // A developer's own Hudson checkout uses a `vox` checkout beside it by
+    // default. Inside a package checkouts folder (SwiftPM's `.build/checkouts`,
+    // Xcode's `SourcePackages/checkouts`) that sibling is the Vox that
+    // resolution itself cloned from Git, so it must stay a Git dependency.
+    let hudsonParent = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let isPackageCheckout = hudsonParent.lastPathComponent == "checkouts"
+    let siblingVox = hudsonParent.appendingPathComponent("vox").path
+    let useSiblingVox = !isPackageCheckout
+        && nonEmptyEnv("LATTICES_HUDSON_SOURCE") != "git"
+        && FileManager.default.fileExists(atPath: siblingVox + "/Package.swift")
+    let localVoxDefault = nonEmptyEnv("LATTICES_VOX_SOURCE") ?? (useSiblingVox ? siblingVox : nil)
     let voxPackage = appendGitDependency(
         to: &dependencies,
         url: "https://github.com/arach/vox.git",
