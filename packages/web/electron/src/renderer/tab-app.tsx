@@ -14,7 +14,17 @@ import { BrowserView, type BrowserViewProps } from './BrowserView';
 /** What a browser tab passes through to its BrowserView. */
 export type BrowserTabViewOptions = Pick<
   BrowserViewProps,
-  'search' | 'suggestions' | 'onNavigate' | 'onVisit' | 'onGrab' | 'onSendConsole' | 'actions' | 'toolbar'
+  | 'search'
+  | 'suggestions'
+  | 'onNavigate'
+  | 'onVisit'
+  | 'onGrab'
+  | 'onSendConsole'
+  | 'actions'
+  | 'toolbar'
+  | 'driverPlacement'
+  | 'renderDriver'
+  | 'onDriverChange'
 > & {
   /** Overlays above the page, such as an app's grab card. */
   children?: ReactNode;

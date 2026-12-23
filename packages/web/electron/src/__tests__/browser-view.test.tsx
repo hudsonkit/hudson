@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlatformProvider, WEB_ADAPTER, type PlatformAdapter, type PlatformChannelBridge } from 'hudsonkit/context';
 import { TabArea } from 'hudsonkit/workspace';
@@ -183,6 +183,93 @@ describe('BrowserView setup errors', () => {
     await waitFor(() => expect(container.querySelector('[data-hudson-browser]')).toBeTruthy());
     expect(container.querySelector('webview')?.getAttribute('partition')).toBe('persist:hudson-browser');
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('BrowserView driver placement and controls', () => {
+  function drivenChannels(onRequest?: (name: string, body: unknown) => void): PlatformChannelBridge {
+    return {
+      has: async (name) => name === 'hudson.browser' || name === 'hudson.guests',
+      channel: (name) => ({
+        name,
+        request: async (body?: unknown) => {
+          onRequest?.(name, body);
+          const op = (body as { op?: string } | undefined)?.op;
+          if (name === 'hudson.browser' && op === 'drivers') {
+            return [{ guestId: 7, driver: { name: 'scout-mcp', attachedAt: 1 } }];
+          }
+          return op === 'list' ? [] : null;
+        },
+        post: () => {},
+        subscribe: () => () => {},
+      }),
+    };
+  }
+
+  async function mountWithDriver(ui: React.ReactElement, onRequest?: (name: string, body: unknown) => void) {
+    withWebviewTag();
+    const rendered = renderWith({ ...WEB_ADAPTER, channels: drivenChannels(onRequest) }, ui);
+    await waitFor(() => expect(rendered.container.querySelector('webview')).toBeTruthy());
+    fireEvent(rendered.container.querySelector('webview')!, new Event('dom-ready'));
+    return rendered;
+  }
+
+  it('defaults to a toolbar pill that never covers the page and dispatches takeover', async () => {
+    const requests: Array<{ name: string; body: unknown }> = [];
+    const { container } = await mountWithDriver(
+      <BrowserView url="https://example.com" partition="persist:hudson-browser" />,
+      (name, body) => requests.push({ name, body }),
+    );
+    await waitFor(() => expect(container.querySelector('[data-hudson-driver="toolbar"]')).toBeTruthy());
+    expect(container.querySelector('form [data-hudson-driver="toolbar"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Take over' }));
+    expect(requests.some((r) => r.name === 'hudson.browser' && (r.body as { op?: string }).op === 'takeover')).toBe(true);
+  });
+
+  it('falls back to a docked header strip when toolbar is hidden', async () => {
+    const { container } = await mountWithDriver(
+      <BrowserView url="https://example.com" partition="persist:hudson-browser" toolbar={false} />,
+    );
+    await waitFor(() => expect(container.querySelector('[data-hudson-driver="header"]')).toBeTruthy());
+    expect(container.querySelector('form')).toBeNull();
+  });
+
+  it('supports driverPlacement="none" with onDriverChange and custom renderDriver', async () => {
+    const requests: Array<{ name: string; body: unknown }> = [];
+    let hostTakeOver: (() => void) | null = null;
+    const onDriverChange = vi.fn((driver, controls: { takeOver: () => void }) => {
+      if (driver) hostTakeOver = controls.takeOver;
+    });
+    const { container } = await mountWithDriver(
+      <BrowserView
+        url="https://example.com"
+        partition="persist:hudson-browser"
+        driverPlacement="none"
+        onDriverChange={onDriverChange}
+      />,
+      (name, body) => requests.push({ name, body }),
+    );
+    await waitFor(() => expect(hostTakeOver).toBeTruthy());
+    expect(container.querySelector('[data-hudson-driver]')).toBeNull();
+    hostTakeOver!();
+    expect(requests.some((r) => r.name === 'hudson.browser' && (r.body as { op?: string }).op === 'takeover')).toBe(true);
+  });
+
+  it('delegates rendering to renderDriver when supplied', async () => {
+    await mountWithDriver(
+      <BrowserView
+        url="https://example.com"
+        partition="persist:hudson-browser"
+        driverPlacement="header"
+        renderDriver={({ driver, takeOver }) => (
+          <div data-custom-driver="">
+            <span>Custom: {driver.name}</span>
+            <button type="button" onClick={takeOver}>Claim</button>
+          </div>
+        )}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText('Custom: scout-mcp')).toBeTruthy());
   });
 });
 

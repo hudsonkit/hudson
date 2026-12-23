@@ -54,6 +54,14 @@ export type BrowserGrab = NonNullable<HudsonGrabResult>;
 
 export type BrowserViewportPreset = 'desktop' | 'tablet' | 'mobile';
 
+/** Where BrowserView renders the active agent-driver notice and Take over button. */
+export type BrowserDriverPlacement = 'toolbar' | 'header' | 'overlay' | 'none';
+
+export interface BrowserDriverControls {
+  driver: HudsonBrowserDriver;
+  takeOver: () => void;
+}
+
 export interface BrowserSuggestion {
   url: string;
   title?: string;
@@ -82,6 +90,18 @@ export interface BrowserViewProps {
   onSendConsole?: (entries: readonly BrowserConsoleEntry[], page: { url: string; title: string }) => void;
   /** App actions at the end of the toolbar. */
   actions?: ReactNode;
+  /**
+   * Where to render the active automation driver notice ("<driver> is using this page" + Take over).
+   * - `toolbar` (default): compact pill inside the browser toolbar (falls back to `header` if `toolbar={false}`), never covering page chrome.
+   * - `header`: thin docked strip between the toolbar and the webview, pushing the page down cleanly without overlap.
+   * - `overlay`: floating bar positioned over the top of the webview.
+   * - `none`: hidden (pair with `onDriverChange` to render the indicator in the host's tab bar or title bar).
+   */
+  driverPlacement?: BrowserDriverPlacement;
+  /** Optional custom renderer for the active driver indicator (replaces built-in pill/bar markup). */
+  renderDriver?: (controls: BrowserDriverControls) => ReactNode;
+  /** Called whenever an automation driver attaches or detaches, with a stable `takeOver` action. */
+  onDriverChange?: (driver: HudsonBrowserDriver | null, controls: { takeOver: () => void }) => void;
   /** Overlays above the page (an app's own banner). */
   children?: ReactNode;
   toolbar?: boolean;
@@ -258,6 +278,9 @@ function BrowserViewReady(props: BrowserViewProps) {
     onGrab,
     onSendConsole,
     actions,
+    driverPlacement = 'toolbar',
+    renderDriver,
+    onDriverChange,
     children,
     toolbar = true,
     className,
@@ -299,8 +322,8 @@ function BrowserViewReady(props: BrowserViewProps) {
   const crashes = useRef<number[]>([]);
   // The URL the guest is on, so a remount and a parent's echo of onNavigate don't reload it.
   const shown = useRef(url);
-  const latest = useRef({ onNavigate, onTitle, onFavicon, onVisit });
-  latest.current = { onNavigate, onTitle, onFavicon, onVisit };
+  const latest = useRef({ onNavigate, onTitle, onFavicon, onVisit, onDriverChange });
+  latest.current = { onNavigate, onTitle, onFavicon, onVisit, onDriverChange };
 
   const visibleSuggestions = useMemo(
     () => (address === null ? [] : filterSuggestions(suggestions, address, current)),
@@ -650,9 +673,13 @@ function BrowserViewReady(props: BrowserViewProps) {
     }
   };
 
-  const takeOver = () => {
+  const takeOver = useCallback(() => {
     if (guestId !== null) void browser?.request({ op: 'takeover', guestId }).catch(() => {});
-  };
+  }, [browser, guestId]);
+
+  useEffect(() => {
+    latest.current.onDriverChange?.(driver, { takeOver });
+  }, [driver, takeOver]);
 
   const togglePip = () => {
     if (guestId === null || !browser) return;
@@ -693,6 +720,36 @@ function BrowserViewReady(props: BrowserViewProps) {
     if (!onSendConsole || consoleEntries.length === 0) return;
     onSendConsole(consoleEntries, { url: current, title: pageTitle });
     setConsoleOpen(false);
+  };
+
+  const effectiveDriverPlacement: BrowserDriverPlacement =
+    driverPlacement === 'toolbar' && !toolbar ? 'header' : driverPlacement;
+
+  const renderDriverContent = (placement: Exclude<BrowserDriverPlacement, 'none'>): ReactNode => {
+    if (!driver) return null;
+    if (renderDriver) return renderDriver({ driver, takeOver });
+    if (placement === 'toolbar') {
+      return (
+        <div role="status" data-hudson-driver="toolbar" style={driverToolbarPill} title={`${driver.name} is using this page`}>
+          <span style={{ width: 6, height: 6, borderRadius: 3, background: color('primary'), flex: '0 0 auto' }} />
+          <span style={driverToolbarName}>{driver.name}</span>
+          <button type="button" onClick={takeOver} style={driverToolbarButton}>
+            Take over
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div role="status" data-hudson-driver={placement} style={placement === 'header' ? driverHeaderBar : driverBar}>
+        <span style={{ width: 6, height: 6, borderRadius: 3, background: color('primary'), flex: '0 0 auto' }} />
+        <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {driver.name} is using this page
+        </span>
+        <button type="button" onClick={takeOver} style={textButton}>
+          Take over
+        </button>
+      </div>
+    );
   };
 
   return (
@@ -816,6 +873,7 @@ function BrowserViewReady(props: BrowserViewProps) {
             <ToolButton label="Open in default browser" onClick={openExternal}>
               <path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9v3.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1H7" />
             </ToolButton>
+            {driver && effectiveDriverPlacement === 'toolbar' ? renderDriverContent('toolbar') : null}
             {actions}
           </form>
           {visibleSuggestions.length > 0 ? (
@@ -845,6 +903,7 @@ function BrowserViewReady(props: BrowserViewProps) {
           ) : null}
         </div>
       ) : null}
+      {driver && effectiveDriverPlacement === 'header' ? renderDriverContent('header') : null}
       <div
         style={{
           position: 'relative',
@@ -887,15 +946,7 @@ function BrowserViewReady(props: BrowserViewProps) {
         ) : error ? (
           <Notice title="This page didn't load" detail={`${error.description || 'Error'} (${error.code}) · ${displayAddress(error.url || current)}`} action="Try again" onAction={() => navigate(error.url || current)} />
         ) : null}
-        {driver ? (
-          <div role="status" style={driverBar}>
-            <span style={{ width: 6, height: 6, borderRadius: 3, background: color('primary') }} />
-            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{driver.name} is using this page</span>
-            <button type="button" onClick={takeOver} style={textButton}>
-              Take over
-            </button>
-          </div>
-        ) : null}
+        {driver && effectiveDriverPlacement === 'overlay' ? renderDriverContent('overlay') : null}
         {findOpen ? (
           <div role="search" aria-label="Find in page" style={findBar}>
             <input
@@ -1155,6 +1206,48 @@ const suggestionTag: CSSProperties = {
   fontSize: 10,
   color: color('muted-foreground'),
   fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+};
+const driverHeaderBar: CSSProperties = {
+  flex: '0 0 auto',
+  display: 'flex',
+  alignItems: 'center',
+  gap: 8,
+  height: 28,
+  padding: '0 8px 0 10px',
+  borderBottom: `1px solid ${color('border')}`,
+  background: color('muted', 0.45),
+  color: color('foreground'),
+  font: '11px/18px ui-sans-serif, system-ui, -apple-system, sans-serif',
+};
+const driverToolbarPill: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 6,
+  flex: '0 0 auto',
+  height: 24,
+  padding: '0 4px 0 8px',
+  margin: '0 2px',
+  borderRadius: 999,
+  border: `1px solid ${color('border')}`,
+  background: color('muted', 0.55),
+  color: color('foreground'),
+  font: '500 11px/1 ui-sans-serif, system-ui, -apple-system, sans-serif',
+};
+const driverToolbarName: CSSProperties = {
+  maxWidth: 110,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+};
+const driverToolbarButton: CSSProperties = {
+  border: 0,
+  borderRadius: 999,
+  height: 18,
+  padding: '0 7px',
+  background: color('card'),
+  color: color('foreground'),
+  font: '500 10px/18px ui-sans-serif, system-ui, -apple-system, sans-serif',
+  cursor: 'default',
 };
 const driverBar: CSSProperties = {
   position: 'absolute',
