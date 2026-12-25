@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import closeCases from './fixtures/tab-close.json';
 import {
   activateTab,
   addTab,
@@ -157,19 +158,11 @@ describe('addTab', () => {
 });
 
 describe('removeTab', () => {
-  it('focuses the right neighbour, then the left', () => {
-    const { layout } = base();
-    let next = activateTab(layout, 'b');
-    next = removeTab(next, 'b');
-    expect(focusedTab(next)).toBe('c');
-    next = removeTab(next, 'c');
-    expect(focusedTab(next)).toBe('a');
-  });
-
-  it('keeps the active tab when removing another', () => {
-    const { layout } = base();
-    const next = removeTab(layout, 'c');
-    expect(focusedTab(next)).toBe('a');
+  it.each(closeCases)('$name', ({ tabs, selected, close, remaining, active }) => {
+    const initial = activateTab(base(tabs).layout, selected);
+    const next = close.reduce(removeTab, initial);
+    expect(allTabs(next)).toEqual(remaining);
+    expect(focusedTab(next)).toBe(active);
   });
 
   it('closes an empty split group and collapses the split', () => {

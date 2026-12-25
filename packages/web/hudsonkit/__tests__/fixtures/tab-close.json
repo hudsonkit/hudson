@@ -1,0 +1,42 @@
+[
+  {
+    "name": "close the first active tab",
+    "tabs": ["a", "b", "c"], "selected": "a", "close": ["a"],
+    "remaining": ["b", "c"], "active": "b"
+  },
+  {
+    "name": "prefer the right neighbour for a middle tab",
+    "tabs": ["a", "b", "c"], "selected": "b", "close": ["b"],
+    "remaining": ["a", "c"], "active": "c"
+  },
+  {
+    "name": "fall back to the left for the last tab",
+    "tabs": ["a", "b", "c"], "selected": "c", "close": ["c"],
+    "remaining": ["a", "b"], "active": "b"
+  },
+  {
+    "name": "close after the selection",
+    "tabs": ["a", "b", "c"], "selected": "a", "close": ["b"],
+    "remaining": ["a", "c"], "active": "a"
+  },
+  {
+    "name": "preserve the selected ID when its index shifts",
+    "tabs": ["a", "b", "c"], "selected": "b", "close": ["a"],
+    "remaining": ["b", "c"], "active": "b"
+  },
+  {
+    "name": "close the only tab",
+    "tabs": ["b"], "selected": "b", "close": ["b"],
+    "remaining": [], "active": null
+  },
+  {
+    "name": "ignore an unknown ID",
+    "tabs": ["a", "b"], "selected": "a", "close": ["c"],
+    "remaining": ["a", "b"], "active": "a"
+  },
+  {
+    "name": "ignore a repeated close",
+    "tabs": ["a", "b", "c"], "selected": "b", "close": ["b", "b"],
+    "remaining": ["a", "c"], "active": "c"
+  }
+]

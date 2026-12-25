@@ -159,7 +159,7 @@ function pruneGroup(layout: TabLayoutSnapshot, groupId: string): void {
 
 function setActiveAfterRemoval(group: TabGroupNode, removedIndex: number, wasActive: boolean): void {
   if (!wasActive) return;
-  // Focus goes to the neighbour on the right, else the left (HUD-015 §10).
+  // Select the neighbour on the right, else the left (HUD-015 §10).
   group.active = group.tabs[removedIndex] ?? group.tabs[removedIndex - 1] ?? null;
 }
 

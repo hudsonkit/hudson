@@ -482,8 +482,11 @@ v1:
 - Many tabs: when a strip overflows, it scrolls and shows an overflow menu.
   `tabs.switch` searches all open tabs. Colliding titles show a `detail`
   label, such as Scout's host name.
-- Focus after close goes to the tab that was active before it in the same
-  group, else the neighbour, else the last focused group.
+- Closing the active tab selects its right neighbour in the group, then its
+  left neighbour if there is no tab on the right. Closing a background tab
+  preserves the selected ID. An empty group has no selection (section 4).
+- If the closed tab held keyboard focus in the strip, return focus to the
+  selected tab button. Leave focus in other controls, including editors.
 - Keyboard: the tab strip is a `tablist`. Arrow keys move between tabs, Enter
   focuses, Delete closes. Move and split are palette commands, so they work
   without a pointer.
