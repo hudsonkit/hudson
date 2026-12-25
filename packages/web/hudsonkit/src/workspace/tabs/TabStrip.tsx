@@ -151,7 +151,9 @@ export function TabStrip({ group, focused, actions }: TabStripProps) {
       onDragOver={onDragOver}
       onDragLeave={() => setInsertAt(null)}
       onDrop={onDrop}
-      onPointerDown={group ? () => ops.focusGroup(group.id) : undefined}
+      onPointerDown={(e) => {
+        if (group && e.button === 0) ops.focusGroup(group.id);
+      }}
     >
       <div
         ref={scrollerRef}
@@ -332,6 +334,12 @@ function TabButton({
           type="button"
           tabIndex={-1}
           aria-label={`Close ${tab.title}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => {
+            // Preserve an editing target, including while we ask before closing.
+            const doc = e.currentTarget.ownerDocument;
+            if (!selected || !focusedGroup || doc.activeElement !== doc.body) e.preventDefault();
+          }}
           onClick={(e) => {
             e.stopPropagation();
             onClose();

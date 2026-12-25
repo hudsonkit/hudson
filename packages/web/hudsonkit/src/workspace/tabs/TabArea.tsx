@@ -247,12 +247,54 @@ export function TabAreaView({
   }, []);
   useTabLifecycle({ controller, visibleIds, options: lifecycle, focusedTab, clock: lifecycleClock });
 
+  // Listen for a real close while a tab or its pane owns focus. A move may
+  // also remove the button from the DOM, but never runs onClose.
+  const returnFocus = useRef<ReturnType<typeof closeOrigin> | null>(null);
+  const unwatchClose = useRef<() => void>(undefined);
+  const stopWatching = useCallback(() => {
+    unwatchClose.current?.();
+    unwatchClose.current = undefined;
+  }, []);
+  useLayoutEffect(() => stopWatching, [stopWatching]);
+  const watchTabFocus = (e: React.FocusEvent<HTMLDivElement>) => {
+    stopWatching();
+    const origin = closeOrigin(e.currentTarget, e.target);
+    if (!origin.tabId) return;
+    unwatchClose.current = controller.tab.onClose(origin.tabId, () => {
+      if (origin.element === origin.element.ownerDocument.activeElement) returnFocus.current = origin;
+    });
+  };
+
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const element = root.ownerDocument.activeElement;
+    if (controller.pendingClose) {
+      // Record the origin before CloseConfirm moves focus to Cancel.
+      if (element instanceof HTMLElement) returnFocus.current ??= closeOrigin(root, element);
+      return;
+    }
+    const origin = returnFocus.current;
+    returnFocus.current = null;
+    // A pane or another control may already have claimed focus.
+    if (!origin || element !== root.ownerDocument.body) return;
+    if (origin.element.isConnected) {
+      origin.element.focus();
+    } else if (origin.tabId) {
+      const group = (origin.groupId && findGroup(layout, origin.groupId)) || findGroup(layout, focusedGroupId);
+      const buttons = root.querySelectorAll<HTMLElement>('[data-tab-id][aria-selected="true"]');
+      Array.from(buttons).find((b) => b.dataset.tabId === group?.active && b.closest('[data-tab-area]') === root)?.focus();
+    }
+  }, [controller.pendingClose, layout, focusedGroupId]);
+
   return (
     <TabsControllerProvider controller={controller}>
       <TabAreaUiContext.Provider value={ui}>
         <div
           ref={rootRef}
           data-tab-area=""
+          onFocusCapture={watchTabFocus}
+          onBlurCapture={stopWatching}
           className={`relative h-full w-full min-h-0 min-w-0 overflow-hidden bg-background ${className ?? ''}`}
         >
           {!controller.ready ? null : compact ? (
@@ -693,6 +735,14 @@ function DropLayer({ rects, shownGroups }: { rects: ReadonlyMap<string, Rect>; s
 }
 
 // --- close confirmation (§7) -----------------------------------------------------------
+
+function closeOrigin(root: HTMLElement, element: HTMLElement) {
+  const owner = element.closest<HTMLElement>('[role="tab"][data-tab-id], [data-tab-panel]');
+  const tabId = owner?.closest('[data-tab-area]') === root ? owner.dataset.tabId ?? owner.dataset.tabPanel : undefined;
+  // Panels live outside the group tree. Their focus follows the focused group.
+  const groupId = owner?.closest<HTMLElement>('[data-tab-group]')?.dataset.tabGroup;
+  return { element, tabId, groupId };
+}
 
 function CloseConfirm() {
   const { controller } = useTabAreaUi();

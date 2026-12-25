@@ -88,6 +88,14 @@ function renderArea(props: Partial<React.ComponentProps<typeof TabArea>> = {}) {
 
 const tabNames = () => screen.queryAllByRole('tab').map((t) => t.getAttribute('aria-label')!.split(',')[0]);
 
+function clickClose(title: string) {
+  const close = screen.getByRole('button', { name: `Close ${title}` });
+  fireEvent.pointerDown(close, { button: 0 });
+  // A mouse press normally focuses the button before dispatching click.
+  if (fireEvent.mouseDown(close)) close.focus();
+  fireEvent.click(close);
+}
+
 beforeEach(() => {
   mounts.length = 0;
   closes.length = 0;
@@ -129,14 +137,52 @@ describe('TabArea', () => {
     act(() => ref.current!.move('counter-1', { dock: 'bottom' }));
     expect(screen.getByText('one:2:visible')).toBeInTheDocument();
     expect(mounts.filter((id) => id === 'counter-1')).toHaveLength(1);
+    expect(closes).toEqual([]);
   });
 
   it('closes, focuses the right neighbour, and runs onClose once', () => {
     renderArea();
-    fireEvent.click(screen.getByRole('button', { name: 'Close one' }));
+    clickClose('one');
     expect(tabNames()).toEqual(['two', 'counter']);
-    expect(screen.getByRole('tab', { selected: true })).toHaveAttribute('aria-label', 'two');
+    expect(screen.getByRole('tab', { selected: true, name: 'two' })).toHaveFocus();
     expect(closes).toEqual(['counter-1']);
+  });
+
+  it('leaves a composer focused when a background tab closes', () => {
+    const composer = makeApp('composer', () => <input defaultValue="draft" />);
+    renderArea({ apps: [...apps, composer], initialTabs: [{ appId: 'composer' }, { appId: 'counter' }] });
+    const input = screen.getByRole('textbox');
+    input.focus();
+    clickClose('counter');
+    expect(tabNames()).toEqual(['composer']);
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('draft');
+  });
+
+  it('returns to the strip when the editor that held focus closes', () => {
+    const editor = makeApp('editor', () => <input />);
+    renderArea({ apps: [...apps, editor], initialTabs: [{ appId: 'editor' }, { appId: 'counter' }] });
+    screen.getByRole('textbox').focus();
+    clickClose('editor');
+    expect(screen.getByRole('tab', { selected: true })).toHaveFocus();
+  });
+
+  it('returns to the main strip when the focused split closes', () => {
+    const { ref } = renderArea();
+    act(() => ref.current!.move('counter-1', 'right'));
+    const tab = screen.getByRole('tab', { name: 'one' });
+    tab.focus();
+    act(() => ref.current!.close('counter-1'));
+    expect(screen.getByRole('tab', { selected: true, name: 'two' })).toHaveFocus();
+  });
+
+  it('respects a newly mounted pane that takes focus', () => {
+    const editor = makeApp('editor', () => <input autoFocus />);
+    renderArea({ apps: [...apps, editor], initialTabs: [{ appId: 'counter' }, { appId: 'editor' }] });
+    const tab = screen.getByRole('tab', { selected: true });
+    tab.focus();
+    fireEvent.keyDown(tab, { key: 'Delete' });
+    expect(screen.getByRole('textbox')).toHaveFocus();
   });
 
   it('does not run onClose on unmount', () => {
@@ -147,20 +193,40 @@ describe('TabArea', () => {
 
   it('asks before closing a tab that holds work', () => {
     const { ref } = renderArea({ initialTabs: [{ appId: 'hold' }, { appId: 'counter' }] });
+    const tab = screen.getByRole('tab', { selected: true });
+    tab.focus();
     act(() => ref.current!.close('hold-1'));
     const dialog = screen.getByRole('alertdialog');
     expect(dialog).toHaveTextContent('The recording will stop.');
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(tabNames()).toContain('hold');
+    expect(tab).toHaveFocus();
     act(() => ref.current!.close('hold-1'));
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Close tab' }));
     expect(tabNames()).not.toContain('hold');
+    expect(screen.getByRole('tab', { selected: true })).toHaveFocus();
     expect(ref.current!.heldWork()).toEqual([]);
   });
 
   it('reports held work for a native quit prompt', () => {
     const { ref } = renderArea({ initialTabs: [{ appId: 'hold', title: 'Mic' }] });
     expect(ref.current!.heldWork()).toEqual([{ instanceId: 'hold-1', title: 'Mic', label: 'The recording' }]);
+  });
+
+  it('returns to the editing target on Escape from a held-work prompt', () => {
+    const editor = makeApp('editor', () => <><HoldContent /><input /></>);
+    render(
+      <React.StrictMode>
+        <TabArea apps={[editor]} initialTabs={[{ appId: 'editor' }]} />
+      </React.StrictMode>,
+    );
+    const input = screen.getByRole('textbox');
+    input.focus();
+    clickClose('editor');
+    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
+    expect(input).toHaveFocus();
+    expect(screen.getByRole('tab')).toHaveAttribute('aria-label', 'editor, has running work');
   });
 
   it('reopens the last closed tab where it was', () => {
@@ -274,6 +340,7 @@ describe('TabArea', () => {
     fireEvent.keyDown(second!, { key: 'Delete' });
     // Focus moves to the right neighbour, which mounts and titles itself.
     expect(tabNames()).toEqual(['one', 'three']);
+    expect(screen.getByRole('tab', { selected: true, name: 'three' })).toHaveFocus();
   });
 
   it('closes on middle-click', () => {
