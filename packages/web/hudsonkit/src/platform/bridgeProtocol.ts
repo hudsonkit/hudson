@@ -271,3 +271,5 @@ export {
   isWorkspaceShortcuts,
   type WorkspaceShortcuts,
 } from './workspaceShortcuts';
+
+export { PANEL_COMMANDS, WORKSPACE_PANEL_COMMANDS_CHANNEL } from '../workspace/tabs/panels';

@@ -54,6 +54,7 @@ import {
   type LayoutPlacement,
   type NewId,
 } from './layout';
+import { PANEL_COMMANDS, readPanels, resetPanels, resizePanel, togglePanel, type PanelId, type PanelState } from './panels';
 import {
   RECENTLY_CLOSED_LIMIT,
   emptyTabState,
@@ -118,6 +119,9 @@ export interface TabsControllerOptions {
   onTogglePalette?: () => void;
   /** Opens the shell's Settings dialog, when available. */
   onOpenSettings?: () => void;
+  /** Panel content supplied by the shell for the focused app. */
+  availablePanels?: (appId: string | undefined) => ReadonlySet<PanelId>;
+  panelsDisabled?: boolean;
   /** Injected for tests. */
   newGroupId?: NewId;
   newInstanceId?: (appId: string) => string;
@@ -149,6 +153,7 @@ export interface TabsController {
   apps: ReadonlyMap<string, HudsonApp>;
   api: TabsHandle;
   commands: CommandOption[];
+  panels: PanelState;
   pendingClose: string | null;
   confirmClose(): void;
   cancelClose(): void;
@@ -160,6 +165,8 @@ export interface TabsController {
     equalise(splitId: string): void;
     setDockSize(dock: TabDock, size: number): void;
     toggleDock(dock: TabDock): void;
+    resizePanel(panel: PanelId, size: number): void;
+    resetPanel(panel: PanelId): void;
     closeNow(instanceId: string): void;
     /** Run the tabs' onSleep handlers, then unmount them (HUD-016 §4). */
     sleep(instanceIds: readonly string[]): void;
@@ -220,6 +227,7 @@ function initialControllerState(newId: NewId): ControllerState {
 }
 
 const DEFAULT_META: TabMeta = { icon: null, status: null, badge: null };
+const PANEL_PREFS_KEY = 'hudson.panels.v1';
 
 /** Add a counted, labelled hold; the returned function releases it once. */
 function addHold(holds: Map<string, Map<symbol, string>>, id: string, label: string, changed: () => void): () => void {
@@ -258,6 +266,8 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     onSwitch,
     onTogglePalette,
     onOpenSettings,
+    availablePanels,
+    panelsDisabled,
   } = options;
   const workspaceId = options.storeKey?.workspaceId ?? 'default';
   const windowId = options.storeKey?.windowId ?? 'main';
@@ -290,11 +300,13 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   // stateRef is also advanced inside `update`, so callbacks in the same tick see the newest state.
   const stateRef = useRef(state);
   const appsRef = useRef(apps);
-  const optsRef = useRef({ initialTabs, onSwitch, onTogglePalette, onOpenSettings, pendingClose, newGroupId, newInstanceId, selectTarget, cycleScope });
+  const opts = { initialTabs, onSwitch, onTogglePalette, onOpenSettings, pendingClose, availablePanels,
+    panelsDisabled, newGroupId, newInstanceId, selectTarget, cycleScope };
+  const optsRef = useRef(opts);
   useIsomorphicLayoutEffect(() => {
     stateRef.current = state;
     appsRef.current = apps;
-    optsRef.current = { initialTabs, onSwitch, onTogglePalette, onOpenSettings, pendingClose, newGroupId, newInstanceId, selectTarget, cycleScope };
+    optsRef.current = opts;
   });
 
   const holdsRef = useRef(new Map<string, Map<symbol, string>>());
@@ -332,6 +344,16 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     }),
     [update],
   );
+
+  const storedPanels = state.ws.hostState?.[PANEL_PREFS_KEY];
+  const panels = useMemo(() => readPanels(storedPanels), [storedPanels]);
+  const updatePanels = useCallback((change: (previous: PanelState) => PanelState) => {
+    updateWs((ws) => {
+      const previous = readPanels(ws.hostState?.[PANEL_PREFS_KEY]);
+      const next = change(previous);
+      return next === previous ? ws : { ...ws, hostState: { ...ws.hostState, [PANEL_PREFS_KEY]: next } };
+    });
+  }, [updateWs]);
 
   // --- opening ---------------------------------------------------------------
 
@@ -577,6 +599,17 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
           return true;
         }
         default: {
+          const panelCommand = PANEL_COMMANDS.find(({ id }) => id === command);
+          if (panelCommand) {
+            const { availablePanels, panelsDisabled } = optsRef.current;
+            if (panelsDisabled || earlyOpensRef.current) return false;
+            const appId = stateRef.current.ws.instances.find(tab => tab.instanceId === current)?.appId;
+            const available = availablePanels?.(appId);
+            const panel = panelCommand.panel;
+            if (!available?.size || (panel && !available.has(panel))) return false;
+            updatePanels(previous => panel ? togglePanel(previous, panel) : resetPanels(previous));
+            return true;
+          }
           const m = /^tabs\.select\.([1-9])$/.exec(command);
           if (!m) return false;
           const picked = selectByNumber(layout, Number(m[1]), target);
@@ -587,7 +620,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
         }
       }
     },
-    [close, focus, focusedTabId, move, open, reopen, updateWs],
+    [close, focus, focusedTabId, move, open, reopen, updatePanels, updateWs],
   );
 
   const commands = useMemo<CommandOption[]>(() => {
@@ -754,6 +787,8 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       equalise: (splitId) => updateWs((ws) => ({ ...ws, layout: equaliseSplit(ws.layout, splitId) })),
       setDockSize: (dock, size) => updateWs((ws) => ({ ...ws, layout: setDockSize(ws.layout, dock, size) })),
       toggleDock: (dock) => updateWs((ws) => (ws.layout.docks[dock] ? { ...ws, layout: setDockVisible(ws.layout, dock, !ws.layout.docks[dock]!.visible) } : ws)),
+      resizePanel: (panel, size) => updatePanels(previous => resizePanel(previous, panel, size)),
+      resetPanel: (panel) => updatePanels(previous => resetPanels(previous, panel)),
       closeNow,
       sleep: (ids) => {
         const current = stateRef.current;
@@ -781,7 +816,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
         });
       },
     }),
-    [closeNow, moveToLayout, update, updateWs],
+    [closeNow, moveToLayout, update, updatePanels, updateWs],
   );
 
   const confirmClose = useCallback(() => {
@@ -790,7 +825,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   }, [closeNow, pendingClose]);
   const cancelClose = useCallback(() => setPendingClose(null), []);
 
-  return { ready, restored, state, apps, api, commands, pendingClose, confirmClose, cancelClose, ops, tab, holdsVersion };
+  return { ready, restored, state, apps, api, commands, panels, pendingClose, confirmClose, cancelClose, ops, tab, holdsVersion };
 }
 
 // --- contexts ------------------------------------------------------------------

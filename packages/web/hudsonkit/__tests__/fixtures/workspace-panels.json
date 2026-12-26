@@ -1,0 +1,62 @@
+{
+  "commands": [
+    { "id": "panels.sidebar.toggle", "label": "Toggle Sidebar", "shortcut": "Mod+Alt+S", "panel": "sidebar" },
+    { "id": "panels.inspector.toggle", "label": "Toggle Inspector", "shortcut": "Mod+Alt+L", "panel": "inspector" },
+    { "id": "panels.bottom.toggle", "label": "Toggle Bottom Panel", "shortcut": "Mod+Alt+U", "panel": "bottom" },
+    { "id": "panels.reset", "label": "Reset Panel Sizes", "shortcut": "", "panel": null }
+  ],
+  "defaults": {
+    "sidebar": { "open": true, "size": 220 },
+    "inspector": { "open": false, "size": 280 },
+    "bottom": { "open": false, "size": 210 }
+  },
+  "limits": {
+    "sidebar": { "min": 132, "max": 400 },
+    "inspector": { "min": 196, "max": 480 },
+    "bottom": { "min": 80, "max": 620 }
+  },
+  "contentMin": { "width": 312, "height": 164 },
+  "openPanels": {
+    "sidebar": { "open": true, "size": 250 },
+    "inspector": { "open": true, "size": 320 },
+    "bottom": { "open": true, "size": 240 }
+  },
+  "fits": [
+    {
+      "name": "wide workspace",
+      "window": { "width": 1080, "height": 800 },
+      "expected": { "sidebar": 250, "inspector": 320, "bottom": 240 }
+    },
+    {
+      "name": "constrained widths and height",
+      "window": { "width": 740, "height": 370 },
+      "expected": { "sidebar": 232, "inspector": 196, "bottom": 206 }
+    },
+    {
+      "name": "all panels fit at their minimums",
+      "window": { "width": 640, "height": 244 },
+      "expected": { "sidebar": 132, "inspector": 196, "bottom": 80 }
+    },
+    {
+      "name": "one pixel smaller leaves the sidebar visible",
+      "window": { "width": 639, "height": 243 },
+      "expected": { "sidebar": 250, "inspector": 0, "bottom": 0 }
+    },
+    {
+      "name": "window smaller than the available document area",
+      "window": { "width": 290, "height": 150 },
+      "expected": { "sidebar": 0, "inspector": 0, "bottom": 0 }
+    }
+  ],
+  "resizeInput": { "sidebar": -15, "inspector": 510, "bottom": 642 },
+  "resized": {
+    "sidebar": { "open": false, "size": 132 },
+    "inspector": { "open": true, "size": 480 },
+    "bottom": { "open": false, "size": 620 }
+  },
+  "afterReset": {
+    "sidebar": { "open": false, "size": 220 },
+    "inspector": { "open": true, "size": 280 },
+    "bottom": { "open": false, "size": 210 }
+  }
+}

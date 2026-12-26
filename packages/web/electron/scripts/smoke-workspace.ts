@@ -1,9 +1,9 @@
 // macOS, from packages/web/electron: bun scripts/smoke-workspace.ts /path/to/Electron.app
-// Reload a TabArea and drive a TabShell through the menu bridge in an offscreen renderer.
+// Reload a TabArea and drive a TabShell with panels through the menu bridge in an offscreen renderer.
 // BrowserView loads a local-only synthetic page. The xterm transport is simulated.
 import type { BunPlugin } from 'bun';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -70,7 +70,8 @@ const app = {
 const browser = browserTabApp({ onVisit: ({ title }) => window.pageTitle = title });
 let id = 0;
 window.tabs = createRef();
-const commands = location.search === '?commands' || location.search === '?page';
+const persistent = location.search === '?panels';
+const commands = persistent || location.search === '?commands' || location.search === '?page';
 const apps = [app, browser];
 const initialTabs = [
   { appId: browser.id, title: 'Browser', params: { url: 'https://example.test/' } },
@@ -80,8 +81,14 @@ const initialTabs = [
 createRoot(document.getElementById('root')).render(
   <PlatformProvider adapter={createElectronAdapter({ bridge: location.search !== '?page' })}>
     {commands
-      ? <TabShell ref={window.tabs} store={null} keyBindings initialTabs={[initialTabs[1], initialTabs[0], initialTabs[2]]}
-          workspace={{ id: 'commands', name: 'Commands', apps: apps.map(app => ({app})) }}/>
+      ? <TabShell ref={window.tabs} store={persistent ? undefined : null} keyBindings
+          initialTabs={[initialTabs[1], initialTabs[0], initialTabs[2]]}
+          panels={{
+            sidebar: <input aria-label="Sidebar fixture"/>,
+            inspector: <input aria-label="Inspector fixture"/>,
+            bottom: <input aria-label="Bottom fixture"/>,
+          }}
+          workspace={{ id: persistent ? 'panels' : 'commands', name: 'Commands', apps: apps.map(app => ({app})) }}/>
       : <TabArea ref={window.tabs} apps={apps} newInstanceId={() => 'tab-' + (++id)}
           store={createLocalTabStore()} storeKey={storeKey} initialTabs={initialTabs}/>}
   </PlatformProvider>
@@ -139,7 +146,7 @@ async function launch() {
 async function smoke() {
   const { app, BrowserWindow, Menu, dialog, session } = await import('electron');
   const { createHudsonBridge } = await import('../src/bridge');
-  const { installHudsonMenu, TAB_SHELL_MENU_COMMANDS } = await import('../src/menu');
+  const { installHudsonMenu, TAB_PANEL_MENU_COMMANDS, TAB_SHELL_MENU_COMMANDS } = await import('../src/menu');
   const { installGuests } = await import('../src/guests');
   const { installBrowser } = await import('../src/browser');
   const work = app.getAppPath();
@@ -156,7 +163,10 @@ async function smoke() {
   setTimeout(() => fail('timeout'), 37_000).unref();
   app.setActivationPolicy('prohibited');
   app.on('activate', () => fail('Unexpected activation'));
-  app.setAppLogsPath(app.getPath('userData'));
+  const profile = join(work, 'profile');
+  mkdirSync(profile, { recursive: true });
+  app.setPath('userData', profile);
+  app.setAppLogsPath(profile);
   await app.whenReady();
   const bridge = createHudsonBridge();
   function hiddenWindow() {
@@ -195,7 +205,7 @@ async function smoke() {
     throw Error('Timed out waiting for ' + condition);
   }
   async function key(text: string, modifiers = 0) {
-    const special: Record<string, number> = { Escape: 27, Enter: 13, ArrowUp: 38, ArrowDown: 40 };
+    const special: Record<string, number> = { Escape: 27, Enter: 13, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
     for (const type of ['keyDown', 'keyUp']) {
       await wc.debugger.sendCommand('Input.dispatchKeyEvent', {
         type, modifiers, key: text, code: text === ',' ? 'Comma' : special[text] ? text : 'Key' + text.toUpperCase(),
@@ -303,6 +313,7 @@ async function smoke() {
   const meta = 4;
   const shift = 8;
   const control = 2;
+  const alt = 1;
   const dialogSelector = 'document.querySelector("[role=dialog]")';
   const active = 'document.activeElement';
   const options = 'document.querySelectorAll("[role=option]")';
@@ -324,8 +335,8 @@ async function smoke() {
   };
   stage = 'TabShell legacy palette shortcut and nested tab switcher';
   let hostActions = 0;
-  const installMenu = () => installHudsonMenu({
-    bridge, tabCommands: TAB_SHELL_MENU_COMMANDS,
+  const installMenu = (withPanels = true) => installHudsonMenu({
+    bridge, tabCommands: withPanels ? [...TAB_SHELL_MENU_COMMANDS, ...TAB_PANEL_MENU_COMMANDS] : TAB_SHELL_MENU_COMMANDS,
     menus: [{ label: 'Tools', submenu: [{ label: 'Host action', accelerator: 'Cmd+Shift+B', click: () => { hostActions++; } }] }],
     onQuitCompletely: () => fail('Unexpected quit'),
   });
@@ -344,8 +355,8 @@ async function smoke() {
   await waitFor(editor);
   assert.deepEqual(await js('[document.activeElement.selectionStart, document.activeElement.selectionEnd]'), [2, 6]);
 
-  const nativeItem = (accelerator: string) => Menu.getApplicationMenu()?.items
-    .flatMap(i => i.submenu?.items ?? []).find(i => i.accelerator === accelerator);
+  const menuItems = () => Menu.getApplicationMenu()?.items.flatMap(i => i.submenu?.items ?? []) ?? [];
+  const nativeItem = (accelerator: string) => menuItems().find(i => i.accelerator === accelerator);
   const trigger = (accelerator: string, target = win) => {
     const item = nativeItem(accelerator);
     assert(item, 'Missing menu command ' + accelerator);
@@ -505,6 +516,10 @@ async function smoke() {
   await waitFor('JSON.parse(localStorage.getItem("hudson.workspaceShortcuts.v1"))?.["tabs.switch"] === "Mod+Shift+L"');
   assert(!nativeItem('Cmd+P') && !nativeItem('Cmd+Shift+P'));
   assert(nativeItem('Cmd+Shift+L') && nativeItem('Cmd+Shift+K'));
+  for (const accelerator of ['Cmd+Alt+S', 'Cmd+Alt+L', 'Cmd+Alt+U']) {
+    assert.equal(menuItems().filter(item => item.accelerator === accelerator).length, 1, accelerator);
+  }
+  assert(menuItems().some(item => item.role?.toLowerCase() === 'toggledevtools'));
   assert.equal(await js(inSettings), true);
   trigger('Cmd+Shift+B');
   assert.equal(hostActions, 1);
@@ -565,10 +580,147 @@ async function smoke() {
   await waitFor(dialogSelector + '?.getAttribute("aria-label") === "Search tabs"');
   await key('Escape');
   await waitFor(editor);
+
+  const panel = (id: string) => `document.querySelector('[data-workspace-panel="${id}"]')`;
+  const toggle = (id: string) => `document.querySelector('[data-panel-toggle="${id}"]')`;
+  const separator = (label: string) => `document.querySelector('[role="separator"][aria-label="Resize ${label}"]')`;
+  const visible = (id: string) => `!!${panel(id)}?.getClientRects().length`;
+  const expectPanel = (id: string, open: boolean) => waitFor(`${visible(id)} === ${open}`);
+  const size = async (label: string) => Number(await js(separator(label) + '.getAttribute("aria-valuenow")'));
+  const panelSizes = () => Promise.all(['Sidebar', 'Inspector', 'Bottom Panel'].map(size));
+
+  const expectPanelMenu = async (enabled: boolean) => {
+    for (let i = 0; i < 150; i++) {
+      const menu = Menu.getApplicationMenu();
+      if (TAB_PANEL_MENU_COMMANDS.every(({ command }) => menu?.getMenuItemById(command)?.enabled === enabled)) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw Error('Panel menu did not become ' + (enabled ? 'enabled' : 'disabled'));
+  };
+
+  stage = 'page panel shortcut fallback with a native Tabs menu that omits panels';
+  installMenu(false);
+  await load('panels');
+  await expectPanel('sidebar', true);
+  await expectPanel('inspector', false);
+  await expectPanel('bottom', false);
+  await js('document.querySelector("#notes").focus()');
+  await key('u', meta | alt);
+  await expectPanel('bottom', true);
+  await waitFor(editor);
+  await key('u', meta | alt);
+  await expectPanel('bottom', false);
+
+  stage = 'native panel commands keep the editor and selection in place';
+  installMenu();
+  await load('panels');
+  await expectPanelMenu(true);
+  await js('window.note = document.querySelector("#notes"); note.focus()');
+  await query('panel fixture draft');
+  await js('note.setSelectionRange(2, 8, "backward")');
+  // A macOS window with the panel menu leaves these accelerators to AppKit.
+  await key('l', meta | alt);
+  assert.equal(await js(visible('inspector')), false);
+  trigger('Cmd+Alt+S');
+  await expectPanel('sidebar', false);
+  trigger('Cmd+Alt+S');
+  await expectPanel('sidebar', true);
+  trigger('Cmd+Alt+L');
+  await expectPanel('inspector', true);
+  trigger('Cmd+Alt+U');
+  await expectPanel('bottom', true);
+  assert.equal(await js(active + ' === window.note'), true);
+  assert.deepEqual(await js('[note.value, note.selectionStart, note.selectionEnd, note.selectionDirection]'), ['panel fixture draft', 2, 8, 'backward']);
+  assert.deepEqual(await panelSizes(), [220, 280, 210]);
+
+  stage = 'panel command palette restores editor focus';
+  await invoke('Cmd+Shift+P');
+  await expectPanelMenu(false);
+  await query('toggle sidebar');
+  await waitFor(options + '.length === 1');
+  await key('Enter');
+  await expectPanel('sidebar', false);
+  await waitFor(editor);
+  await expectPanelMenu(true);
+  assert.deepEqual(await js('[note.selectionStart, note.selectionEnd, note.selectionDirection]'), [2, 8, 'backward']);
+  trigger('Cmd+Alt+S');
+  await expectPanel('sidebar', true);
+
+  stage = 'resize three panels by keyboard and pointer';
+  await js(separator('Sidebar') + '.focus()');
+  await key('ArrowRight');
+  assert(await size('Sidebar') > 220);
+  const inspectorRect = await js(separator('Inspector') + '.getBoundingClientRect().toJSON()');
+  const x = inspectorRect.x + inspectorRect.width / 2;
+  const y = inspectorRect.y + inspectorRect.height / 2;
+  const hit = await js(`document.elementFromPoint(${x}, ${y})?.closest('[role="separator"]')?.ariaLabel`);
+  assert.equal(hit, 'Resize Inspector', JSON.stringify(inspectorRect));
+  await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+  await settle();
+  await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x - 43, y, button: 'left', buttons: 1 });
+  await waitFor(separator('Inspector') + '?.getAttribute("aria-valuenow") === "323"');
+  await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x - 43, y, button: 'left', buttons: 0, clickCount: 1 });
+  await settle();
+  assert.equal(await size('Inspector'), 323);
+  await js(separator('Bottom Panel') + '.focus()');
+  await key('ArrowUp');
+  assert(await size('Bottom Panel') > 210);
+  const customSizes = await panelSizes();
+  assert.equal(await js('document.querySelector("#notes") === note && note.value === "panel fixture draft"'), true);
+  await click(toggle('inspector'));
+  await expectPanel('inspector', false);
+  await js('note.focus(); tabs.current.flush()');
+
+  stage = 'reload panel sizes and visibility alongside the draft';
+  await load('panels');
+  await expectPanelMenu(true);
+  await expectPanel('sidebar', true);
+  await expectPanel('inspector', false);
+  await expectPanel('bottom', true);
+  assert.equal(await js('document.querySelector("#notes").value'), 'panel fixture draft');
+  await click(toggle('inspector'));
+  await expectPanel('inspector', true);
+  assert.deepEqual(await panelSizes(), customSizes);
+
+  stage = 'fit a compact shell and restore its panel preferences on expansion';
+  await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+    width: 330, height: 185, deviceScaleFactor: 1, mobile: false,
+  });
+  for (const id of ['sidebar', 'inspector', 'bottom']) await expectPanel(id, false);
+  assert(await js('document.querySelector("#notes").offsetWidth') > 0);
+  await wc.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');
+  for (const id of ['sidebar', 'inspector', 'bottom']) await expectPanel(id, true);
+  assert.deepEqual(await panelSizes(), customSizes);
+
+  stage = 'menu toggle and size reset preserve a loaded browser guest';
+  await invoke('Cmd+P');
+  await query('browser');
+  await key('Enter');
+  await waitFor('window.pageTitle === "Start"');
+  await js(guest + '.focus()');
+  await waitFor(active + ' === ' + guest);
+  await js(guest + '.executeJavaScript("entry.focus(); entry.value = \'live guest\'; entry.setSelectionRange(1, 3)")');
+  const guestId = await js(guest + '.getWebContentsId()');
+  trigger('Cmd+Alt+L');
+  await expectPanel('inspector', false);
+  const reset = menuItems().find(item => item.label === 'Reset Panel Sizes');
+  assert(reset);
+  reset.click(reset, win, {});
+  await waitFor(separator('Sidebar') + '?.getAttribute("aria-valuenow") === "220"');
+  assert.equal(await size('Bottom Panel'), 210);
+  await expectPanel('inspector', false);
+  assert.equal(await js(active + ' === ' + guest), true);
+  assert.equal(await js(guest + '.getWebContentsId()'), guestId);
+  assert.deepEqual(await js(guest + '.executeJavaScript("[document.activeElement.id, entry.value, entry.selectionStart, entry.selectionEnd]")'), ['entry', 'live guest', 1, 3]);
+  trigger('Cmd+Alt+L');
+  await expectPanel('inspector', true);
+  assert.deepEqual(await panelSizes(), [220, 280, 210]);
+
   assert.deepEqual(logs, []);
   browser.dispose();
   bridge.dispose();
-  finish('PASS Electron ' + process.versions.electron + ' workspace reload, splits, draft, address, terminal, recovery, command routing, tab search, live themes, shortcut conflicts, sync across windows, persistence/reset and focus');
+  finish('PASS Electron ' + process.versions.electron + ' workspace reload, splits, draft, address, terminal, recovery, command routing, tab search, live themes, shortcut conflicts, sync across windows, persistence/reset, panel resize/toggle/compact behavior, and editor/guest focus');
 }
 
 if (process.versions.electron) void smoke();

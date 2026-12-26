@@ -131,13 +131,42 @@ you enable tab `keyBindings`. In Electron, opt in to the native menu with
 
 Type words in any order, use ↑ and ↓ to select, then press Enter to run.
 Escape returns to the original control and selection, even after switching
-modes. Give app commands unique IDs outside `tabs.*`, `settings.open` and `palette.toggle`.
+modes. Give app commands unique IDs outside `tabs.*`, `panels.*`, `settings.open` and `palette.toggle`.
 If an action targets a changing object within a tab, set its `targetId` to
 that object's ID so an old selection cannot run against a new target.
 
 To focus a specific control after switching tabs, mark it with
 `data-hudson-command-focus`. The shell falls back to `data-hudson-restore-focus`
 and then the tab button. A delayed mount yields to any intervening user focus.
+
+### Workspace panels
+
+`TabShell` uses the active app's `LeftPanel` slot for its sidebar and
+`Inspector` or `RightPanel` slot for its inspector. Each app's slots are
+scoped to its shared Provider and keep their state across tab switches.
+Supply persistent workspace content with the optional `panels` prop. A
+supplied panel takes precedence over the corresponding app slot.
+
+```tsx
+<TabShell
+  workspace={workspace}
+  panels={{ sidebar: <Navigation />, inspector: <Details />, bottom: <Console /> }}
+/>
+```
+
+The toolbar and command palette show the available panels. Use Mod+Alt+S for
+the sidebar, Mod+Alt+L for the inspector and Mod+Alt+U for the bottom panel.
+`PANEL_COMMANDS` from `hudsonkit/workspace` lists the IDs for
+`tabs.current?.runCommand(id)`. In Electron, add the matching entries from
+`TAB_PANEL_MENU_COMMANDS` to the installed menu for native macOS shortcuts.
+
+Drag a divider or focus it and use the arrow keys to resize. Hold Shift for a
+larger step, use Home or End for its limits, and press Escape to cancel a
+drag. Double-click the divider or press Enter on it to reset one size.
+**Reset Panel Sizes** resets every size and keeps each panel's visibility.
+Panels keep their contents mounted when hidden. The tab store saves their
+visibility and size preferences per workspace and window, including when a
+small window temporarily gives that space back to the tab area.
 
 ### Workspace settings
 

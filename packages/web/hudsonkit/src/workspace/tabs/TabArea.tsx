@@ -48,6 +48,8 @@ import { dockOf, findGroup, locateTab, mainGroups, visibleGroups, type LayoutPla
 import type { AwakeClock, TabLifecycleOptions } from './lifecycle';
 import { TabStrip } from './TabStrip';
 import { useTabLifecycle } from './useTabLifecycle';
+import { hasWorkspaceModal } from './workspaceCommands';
+import { PANEL_COMMANDS } from './panels';
 
 // --- key bindings ------------------------------------------------------------
 
@@ -59,6 +61,7 @@ export const DEFAULT_TAB_KEY_BINDINGS: Readonly<Record<string, string>> = {
   'tabs.previous': 'Ctrl+Shift+Tab',
   ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`tabs.select.${i + 1}`, `Cmd+${i + 1}`])),
 };
+export const DEFAULT_TAB_COMPACT_BELOW = 640;
 
 export interface TabAreaProps extends Omit<TabsControllerOptions, 'apps'> {
   apps: readonly HudsonApp[];
@@ -103,17 +106,23 @@ export interface TabAreaViewProps
   controller: TabsController;
   /** The shell preserves the keyboard owner across palette mode changes. */
   paletteFocus?: 'open' | 'commit' | 'app' | 'cancel';
+  /** Base compact groups on the shell width when it has independent panels. */
+  compactWidth?: number;
+  /** Cover the surrounding shell panels during close confirmation. */
+  shellCloseOverlay?: boolean;
 }
 
 /** Renders a controller. TabShell uses this with a controller it owns. */
 export function TabAreaView({
   controller,
   paletteFocus,
+  compactWidth,
+  shellCloseOverlay,
   keyBindings = false,
   emptyState,
   activities: activityBridge,
   stripActions,
-  compactBelow = 640,
+  compactBelow = DEFAULT_TAB_COMPACT_BELOW,
   lifecycle,
   lifecycleClock,
   className,
@@ -121,7 +130,8 @@ export function TabAreaView({
   const platform = usePlatform();
   const rootRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<string | null>(null);
-  const width = useElementWidth(rootRef);
+  const measuredWidth = useElementWidth(rootRef, compactWidth === undefined);
+  const width = compactWidth ?? measuredWidth;
   const compact = width > 0 && width < compactBelow;
   const activities = useActivities(activityBridge);
   const { state, apps, api } = controller;
@@ -201,6 +211,7 @@ export function TabAreaView({
       if (command === 'app.quit' || command === 'app.will-quit') flush();
       else if (command === 'palette.toggle' || command === 'tabs.switch' || command === 'settings.open') runCommand(command, args);
       else if (command.startsWith('tabs.') && paletteFocus !== 'open') runCommand(command, args);
+      else if (PANEL_COMMANDS.some(({ id }) => id === command) && paletteFocus !== 'open' && !hasWorkspaceModal()) runCommand(command, args);
     });
   }, [flush, platform.commands, runCommand, paletteFocus]);
 
@@ -208,7 +219,7 @@ export function TabAreaView({
     if (!keyBindings || platform.commands) return [];
     const map = { ...DEFAULT_TAB_KEY_BINDINGS, ...(keyBindings === true ? {} : keyBindings) };
     return Object.entries(map)
-      .filter(([, chord]) => !!chord)
+      .filter(([id, chord]) => !!chord && !PANEL_COMMANDS.some(panel => panel.id === id))
       .map(([id, chord]) => ({ id, label: id, shortcut: chord, action: () => runCommand(id) }));
   }, [keyBindings, platform.commands, runCommand]);
   useCommandShortcuts(bindings, { enabled: bindings.length > 0 && !controller.pendingClose && paletteFocus !== 'open' });
@@ -384,7 +395,7 @@ export function TabAreaView({
 
           {controller.ready && <ContentLayer rects={rects} shownGroups={shownGroups} />}
           {dragging && !compact && <DropLayer rects={rects} shownGroups={shownGroups} />}
-          {controller.pendingClose && <CloseConfirm />}
+          {controller.pendingClose && <CloseConfirm shellOverlay={shellCloseOverlay} />}
         </div>
       </TabAreaUiContext.Provider>
     </TabsControllerProvider>
@@ -594,7 +605,11 @@ function focusTabButton(root: HTMLElement, id: string) {
   return button;
 }
 
-function focusPanel(root: HTMLElement, active: string, command: boolean) {
+export function restoreTabAreaFocus(root: HTMLElement, active: string) {
+  focusPanel(root, active, false, false);
+}
+
+function focusPanel(root: HTMLElement, active: string, command: boolean, wait = true) {
   const doc = root.ownerDocument;
   const panel = Array.from(root.querySelectorAll<HTMLElement>('[data-tab-panel]')).find(
     (p) => p.dataset.tabPanel === active && !p.hidden && p.closest('[data-tab-area]') === root,
@@ -615,7 +630,7 @@ function focusPanel(root: HTMLElement, active: string, command: boolean) {
   };
   if (focusMarked()) return;
   const fallback = focusTabButton(root, active);
-  if (!panel || typeof MutationObserver === 'undefined') return;
+  if (!wait || !panel || typeof MutationObserver === 'undefined') return;
 
   // A measured panel can still be showing its Suspense fallback. Hand off
   // once when the target mounts, unless the user has already taken control.
@@ -870,7 +885,7 @@ function closeOrigin(root: HTMLElement, element: HTMLElement) {
   return { element, tabId, groupId };
 }
 
-function CloseConfirm() {
+function CloseConfirm({ shellOverlay }: { shellOverlay?: boolean }) {
   const { controller } = useTabAreaUi();
   const id = controller.pendingClose!;
   const summary = controller.api.tabs.find((t) => t.instanceId === id);
@@ -887,7 +902,7 @@ function CloseConfirm() {
   const title = summary.title;
   return (
     <div
-      className="absolute inset-0 z-30 flex items-center justify-center bg-background/60 backdrop-blur-[2px]"
+      className={`${shellOverlay ? 'fixed' : 'absolute'} inset-0 z-30 flex items-center justify-center bg-background/60 backdrop-blur-[2px]`}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.stopPropagation();
@@ -933,9 +948,10 @@ function CloseConfirm() {
 
 // --- utils -------------------------------------------------------------------------------
 
-function useElementWidth(ref: React.RefObject<HTMLElement | null>): number {
+function useElementWidth(ref: React.RefObject<HTMLElement | null>, enabled: boolean): number {
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
+    if (!enabled) return;
     const el = ref.current;
     if (!el) return;
     setWidth(el.clientWidth);
@@ -943,6 +959,6 @@ function useElementWidth(ref: React.RefObject<HTMLElement | null>): number {
     const ro = new ResizeObserver(() => setWidth(el.clientWidth));
     ro.observe(el);
     return () => ro.disconnect();
-  }, [ref]);
+  }, [enabled, ref]);
   return width;
 }

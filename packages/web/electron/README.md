@@ -56,6 +56,15 @@ On macOS, `⌘,` opens Settings, ⌘⇧P opens the command palette and ⌘P sear
 inside a browser guest. Other platforms handle Ctrl shortcuts in the page so terminal
 control keys still reach the shell. The palette also offers **Settings…** and **Switch Tab…**.
 
+For a TabShell with sidebar, inspector, and bottom panel slots, set
+`tabCommands: [...TAB_SHELL_MENU_COMMANDS, ...TAB_PANEL_MENU_COMMANDS]`.
+Import both lists from `@hudsonkit/electron/main`. If the shell supplies only some slots,
+include the corresponding toggle entries and **Reset Panel Sizes**. On macOS, the panel
+accelerators also work while a browser guest has focus. The focused window
+enables only the commands available for its active tab. Settings, the palette
+and close confirmation temporarily disable the panel menu. A panel shortcut
+claimed by an app command stays with the app.
+
 Settings applies appearance and named themes live. The palette and tab search shortcuts
 can be changed or reset together. The host checks both against reserved shortcuts and
 extra menu accelerators before accepting either change. Windows sharing an origin and

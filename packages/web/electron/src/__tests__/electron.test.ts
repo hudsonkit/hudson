@@ -56,6 +56,16 @@ vi.mock('electron', () => {
       BrowserWindow.last = this;
     }
   }
+  function getMenuItemById(template: Electron.MenuItemConstructorOptions[], id: string): Electron.MenuItemConstructorOptions | null {
+    for (const item of template) {
+      if (item.id === id) return item;
+      if (Array.isArray(item.submenu)) {
+        const match = getMenuItemById(item.submenu, id);
+        if (match) return match;
+      }
+    }
+    return null;
+  }
   return {
     ipcMain: {
       handle: (channel: string, fn: (event: { sender: unknown }, message: unknown) => unknown) => {
@@ -81,7 +91,10 @@ vi.mock('electron', () => {
     shell: { openExternal: vi.fn(async () => {}) },
     app: { name: 'Test', quit: vi.fn(), on: vi.fn(), removeListener: vi.fn() },
     Menu: {
-      buildFromTemplate: (template: unknown) => ({ template }),
+      buildFromTemplate: (template: Electron.MenuItemConstructorOptions[]) => ({
+        template,
+        getMenuItemById: (id: string) => getMenuItemById(template, id),
+      }),
       setApplicationMenu: (menu: typeof fake.menus[number]) => fake.menus.push(menu),
       getApplicationMenu: () => fake.menus.at(-1),
     },
@@ -93,6 +106,7 @@ import {
   HUDSON_ELECTRON_EVENT,
   HUDSON_ELECTRON_GLOBAL,
   HUDSON_ELECTRON_REQUEST,
+  WORKSPACE_PANEL_COMMANDS_CHANNEL,
   WORKSPACE_SHORTCUTS_CHANNEL,
   type ElectronBridgeGlobal,
 } from 'hudsonkit/bridge-protocol';
@@ -103,7 +117,7 @@ import { connectElectronBridge, createElectronAdapter } from '../../../hudsonkit
 import { createHudsonBridge, type HudsonBridge } from '../bridge';
 import { createPreloadBridge } from '../preload-api';
 import { createHudsonWindow, HUDSON_PRELOAD } from '../window';
-import { hudsonMenuTemplate, installHudsonMenu, TAB_MENU_COMMANDS, TAB_SHELL_MENU_COMMANDS } from '../menu';
+import { hudsonMenuTemplate, installHudsonMenu, TAB_MENU_COMMANDS, TAB_PANEL_MENU_COMMANDS, TAB_SHELL_MENU_COMMANDS, type HudsonMenuCommand } from '../menu';
 
 const recording: ActivitySnapshot = {
   ref: { kind: 'recording', id: 'r1' },
@@ -322,10 +336,40 @@ describe('hudsonMenuTemplate', () => {
     expect(labels).toContain('Quit Completely');
     expect(hudsonMenuTemplate({ bridge, tabCommands: [] }).some((m) => m.label === 'Tabs')).toBe(false);
   });
+
+  it('opts into panel commands without registering native shortcuts outside macOS', () => {
+    const testBridge = bridge = createHudsonBridge();
+    const menuItems = (tabCommands?: readonly HudsonMenuCommand[]) =>
+      hudsonMenuTemplate({ bridge: testBridge, tabCommands }).find(item => item.label === 'Tabs')!
+        .submenu as Electron.MenuItemConstructorOptions[];
+    const recognizesPanel = (item: Electron.MenuItemConstructorOptions) => TAB_PANEL_MENU_COMMANDS.some(panel => panel.label === item.label);
+    expect(menuItems().some(recognizesPanel)).toBe(false);
+    expect(menuItems(TAB_SHELL_MENU_COMMANDS).some(recognizesPanel)).toBe(false);
+    const items = menuItems([...TAB_SHELL_MENU_COMMANDS, ...TAB_PANEL_MENU_COMMANDS]).filter(recognizesPanel);
+    const expected = ['Cmd+Alt+S', 'Cmd+Alt+L', 'Cmd+Alt+U', undefined];
+    expect(items.map(item => item.accelerator)).toEqual(process.platform === 'darwin' ? expected : expected.map(() => undefined));
+
+    const focused = new fake.FakeContents();
+    const other = new fake.FakeContents();
+    testBridge.attach(focused as never);
+    testBridge.attach(other as never);
+    for (const item of items) {
+      item.click!({} as never, undefined, {});
+      item.click!({} as never, { webContents: focused } as never, {});
+    }
+    expect(focused.sent.map(entry => entry.payload)).toEqual([
+      { type: 'command', command: 'panels.sidebar.toggle' },
+      { type: 'command', command: 'panels.inspector.toggle' },
+      { type: 'command', command: 'panels.bottom.toggle' },
+      { type: 'command', command: 'panels.reset' },
+    ]);
+    expect(other.sent).toEqual([]);
+  });
 });
 
 describe('TabShell menu settings', () => {
   const update = (body: unknown) => ({ op: 'channel.request', channel: WORKSPACE_SHORTCUTS_CHANNEL, body });
+  const panels = (body: unknown = null) => ({ op: 'channel.request', channel: WORKSPACE_PANEL_COMMANDS_CHANNEL, body });
   const custom = { 'palette.toggle': 'Mod+Shift+K', 'tabs.switch': 'Mod+Shift+L' };
   const shortcuts = () => {
     const tabs = fake.menus.at(-1)!.template.find(item => item.label === 'Tabs')!.submenu as Electron.MenuItemConstructorOptions[];
@@ -370,16 +414,91 @@ describe('TabShell menu settings', () => {
     expect(await request(update(settings.defaults))).toBe(false);
   });
 
+  it('reports installed panel bindings across menu rebuilds and removes them when opted out', async () => {
+    bridge = createHudsonBridge();
+    bridge.attach(fake.contents as never);
+    const tabCommands = [...TAB_SHELL_MENU_COMMANDS, TAB_PANEL_MENU_COMMANDS[0]!, TAB_PANEL_MENU_COMMANDS[3]!];
+    installHudsonMenu({ bridge, tabCommands });
+    const installed = process.platform === 'darwin' ? ['panels.sidebar.toggle'] : [];
+    expect(await request(panels())).toEqual(installed);
+    await request(panels({ enabled: ['panels.sidebar.toggle'] }));
+    expect(await request(update(custom))).toBe(true);
+    const tabs = fake.menus.at(-1)!.template.find(item => item.label === 'Tabs')!.submenu as Electron.MenuItemConstructorOptions[];
+    expect(tabs.slice(-2).map(({ label, accelerator }) => ({ label, accelerator }))).toEqual(
+      TAB_PANEL_MENU_COMMANDS.filter((_, index) => index === 0 || index === 3).map(({ label, accelerator }) => ({ label, accelerator })),
+    );
+    expect(tabs.slice(-2).map(({ enabled }) => enabled)).toEqual([true, false]);
+    expect(await request(panels())).toEqual(installed);
+    electron.Menu.setApplicationMenu(electron.Menu.buildFromTemplate([]));
+    expect(await request(panels({ enabled: ['panels.reset'] }))).toEqual([]);
+    expect(tabs.slice(-2).map(({ enabled }) => enabled)).toEqual([true, false]);
+    installHudsonMenu({ bridge, tabCommands: TAB_SHELL_MENU_COMMANDS });
+    await expect(request(panels())).rejects.toThrow('No host channel');
+  });
+
+  it('updates panel items for the focused window without replacing the menu', async () => {
+    bridge = createHudsonBridge();
+    bridge.attach(fake.contents as never);
+    const other = new fake.FakeContents();
+    bridge.attach(other as never);
+    const menu = installHudsonMenu({ bridge, tabCommands: [
+      ...TAB_SHELL_MENU_COMMANDS,
+      ...TAB_PANEL_MENU_COMMANDS,
+      { label: 'Application Tool', command: 'panels.application-tool' },
+    ] });
+    const enabled = () => TAB_PANEL_MENU_COMMANDS.map(({ command }) => menu.getMenuItemById(command)?.enabled);
+    const foreground = (contents: typeof fake.contents) =>
+      vi.mocked(electron.BrowserWindow.getFocusedWindow).mockReturnValueOnce({ webContents: contents } as never);
+    const sidebar = 'panels.sidebar.toggle';
+    const inspector = 'panels.inspector.toggle';
+    const reset = 'panels.reset';
+    const expectedKeys = process.platform === 'darwin' ? [sidebar, inspector, 'panels.bottom.toggle'] : [];
+
+    expect(enabled()).toEqual([false, false, false, false]);
+    foreground(fake.contents);
+    expect(await request(panels({ enabled: [sidebar, reset] }))).toEqual(expectedKeys);
+    expect(enabled()).toEqual([true, false, false, true]);
+    const send = (id: string) => {
+      const item = menu.getMenuItemById(id)!;
+      item.click(item, { webContents: fake.contents } as never, {});
+    };
+    send(inspector);
+    send(reset);
+    expect(fake.contents.sent.map(({ payload }) => payload)).toEqual([{ type: 'command', command: reset }]);
+    expect(await request(panels({ enabled: [42] }))).toEqual(expectedKeys);
+    expect(enabled()).toEqual([true, false, false, true]);
+
+    foreground(fake.contents);
+    expect(await request(panels({ enabled: [inspector] }), other)).toEqual(expectedKeys);
+    expect(enabled()).toEqual([true, false, false, true]);
+    foreground(other);
+    expect(await request(panels({ enabled: [inspector] }), other)).toEqual(expectedKeys);
+    expect(enabled()).toEqual([false, true, false, false]);
+    expect(await request(panels(), other)).toEqual(expectedKeys);
+    expect(enabled()).toEqual([false, true, false, false]);
+
+    foreground(other);
+    await request(panels({ enabled: [] }), other);
+    expect(enabled()).toEqual([false, false, false, false]);
+    const tabs = fake.menus.at(-1)!.template.find(item => item.label === 'Tabs')!.submenu as Electron.MenuItemConstructorOptions[];
+    expect(tabs.at(-1)).toMatchObject({ label: 'Application Tool' });
+    expect(tabs.at(-1)?.enabled).toBeUndefined();
+    expect(fake.menus).toHaveLength(1);
+  });
+
   it('excludes guests, detached pages and subframes even with a permissive host allow callback', async () => {
     bridge = createHudsonBridge({ allow: () => true });
-    installHudsonMenu({ bridge, tabCommands: TAB_SHELL_MENU_COMMANDS });
-    await expect(request(update(custom))).rejects.toThrow('not_allowed');
+    installHudsonMenu({ bridge, tabCommands: [...TAB_SHELL_MENU_COMMANDS, ...TAB_PANEL_MENU_COMMANDS] });
     const guest = new fake.FakeContents();
-    guest.getType = () => 'webview';
-    bridge.attach(guest as never);
-    await expect(request(update(custom), guest)).rejects.toThrow('not_allowed');
-    bridge.attach(fake.contents as never);
-    await expect(fake.invoke(HUDSON_ELECTRON_REQUEST, update(custom), fake.contents, {})).rejects.toThrow('not_allowed');
+    for (const message of [update(custom), panels({ enabled: ['panels.reset'] })]) {
+      bridge.detach(fake.contents as never);
+      await expect(request(message)).rejects.toThrow('not_allowed');
+      guest.getType = () => 'webview';
+      bridge.attach(guest as never);
+      await expect(request(message, guest)).rejects.toThrow('not_allowed');
+      bridge.attach(fake.contents as never);
+      await expect(fake.invoke(HUDSON_ELECTRON_REQUEST, message, fake.contents, {})).rejects.toThrow('not_allowed');
+    }
     expect(fake.menus).toHaveLength(1);
   });
 

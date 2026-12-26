@@ -13,6 +13,7 @@ import {
   HUDSON_BRIDGE_VERSION,
   HUDSON_ELECTRON_EVENT,
   HUDSON_ELECTRON_REQUEST,
+  WORKSPACE_PANEL_COMMANDS_CHANNEL,
   WORKSPACE_SHORTCUTS_CHANNEL,
   isActivitySnapshot,
   type HudsonBridgeEvent,
@@ -119,7 +120,8 @@ export function createHudsonBridge(options: HudsonBridgeOptions = {}): HudsonBri
         if (typeof m.channel !== 'string') throw new HudsonBridgeError('malformed_request');
         // The application menu is shared across windows. Only a trusted,
         // attached top-level page may change it, even with a custom allow().
-        if (m.channel === WORKSPACE_SHORTCUTS_CHANNEL && (
+        const menuChannel = m.channel === WORKSPACE_SHORTCUTS_CHANNEL || m.channel === WORKSPACE_PANEL_COMMANDS_CHANNEL;
+        if (menuChannel && (
           !pages.has(event.sender) || event.sender.isDestroyed() ||
           event.senderFrame !== event.sender.mainFrame || !['window', 'offscreen'].includes(event.sender.getType())
         )) throw new HudsonBridgeError('not_allowed');

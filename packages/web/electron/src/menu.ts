@@ -3,10 +3,12 @@
 // (HUD-015 §9). Menu accelerators fire while a webview guest has focus,
 // which page key handlers can't do, and the shell runs each command once.
 // ---------------------------------------------------------------------------
-import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, Menu, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import {
   DEFAULT_WORKSPACE_SHORTCUTS,
   isWorkspaceShortcuts,
+  PANEL_COMMANDS,
+  WORKSPACE_PANEL_COMMANDS_CHANNEL,
   WORKSPACE_SHORTCUTS_CHANNEL,
   type WorkspaceShortcuts,
 } from 'hudsonkit/bridge-protocol';
@@ -54,9 +56,20 @@ export const TAB_SHELL_MENU_COMMANDS: readonly HudsonMenuCommand[] = [
   settings,
 ];
 
+/** Add the commands for the panel slots supplied to TabShell. */
+export const TAB_PANEL_MENU_COMMANDS: readonly HudsonMenuCommand[] = PANEL_COMMANDS.map(({ id, label, shortcut }) => ({
+  label,
+  command: id,
+  accelerator: shortcut ? nativeKey(shortcut) : undefined,
+}));
+const panelCommandIds = new Set<string>(PANEL_COMMANDS.map(({ id }) => id));
+
 export interface HudsonMenuOptions {
   bridge: HudsonBridge;
-  /** Commands for a Tabs menu. Default TAB_MENU_COMMANDS. Use TAB_SHELL_MENU_COMMANDS with TabShell, or [] for none. */
+  /**
+   * Commands for the Tabs menu. Defaults to TAB_MENU_COMMANDS. Use TAB_SHELL_MENU_COMMANDS
+   * with TabShell and add the entries from TAB_PANEL_MENU_COMMANDS for its panels.
+   */
   tabCommands?: readonly HudsonMenuCommand[];
   /** Extra top-level menus, placed before Window. */
   menus?: MenuItemConstructorOptions[];
@@ -70,10 +83,12 @@ export interface HudsonMenuOptions {
 export function hudsonMenuTemplate(options: HudsonMenuOptions): MenuItemConstructorOptions[] {
   const { bridge } = options;
   const toItem = (c: HudsonMenuCommand): MenuItemConstructorOptions => ({
+    ...(panelCommandIds.has(c.command) ? { id: c.command } : {}),
     label: c.label,
     accelerator: c.accelerator,
     // Only the focused window's page gets the command.
-    click: (_item, window) => {
+    click: (item, window) => {
+      if (panelCommandIds.has(c.command) && item.enabled === false) return;
       // A BaseWindow has no page; only a BrowserWindow does.
       const contents = (window as Partial<BrowserWindow> | undefined)?.webContents;
       if (contents) bridge.send(c.command, c.args, contents);
@@ -130,6 +145,7 @@ function chord(accelerator: string) {
     if (key === 'cmdorctrl' || key === 'commandorcontrol' || key === 'mod') return primary;
     if (key === 'command') return 'cmd';
     if (key === 'control') return 'ctrl';
+    if (key === 'option') return 'alt';
     return key;
   }).sort().join('+');
 }
@@ -145,12 +161,40 @@ function hasConflict(items: readonly MenuBinding[], keys: Set<string>): boolean 
 
 export function installHudsonMenu(options: HudsonMenuOptions): Menu {
   const { bridge, tabCommands = TAB_MENU_COMMANDS } = options;
-  function install(commands: readonly HudsonMenuCommand[]) {
+  const installedPanels = tabCommands.filter(({ command }) => panelCommandIds.has(command));
+  const panelAvailability = new WeakMap<WebContents, ReadonlySet<string>>();
+  function applyPanelAvailability(menu: Menu, enabled?: ReadonlySet<string>) {
+    for (const { command } of installedPanels) {
+      const item = menu.getMenuItemById(command);
+      if (item) item.enabled = enabled?.has(command) ?? false;
+    }
+  }
+  function install(commands: readonly HudsonMenuCommand[], sender?: WebContents) {
     const menu = Menu.buildFromTemplate(hudsonMenuTemplate({ ...options, tabCommands: commands }));
+    if (installedPanels.length) applyPanelAvailability(menu, sender && panelAvailability.get(sender));
     Menu.setApplicationMenu(menu);
     return menu;
   }
   let menu = install(tabCommands);
+  const nativePanels = TAB_PANEL_MENU_COMMANDS.flatMap(({ command, accelerator }) => {
+    if (!accelerator) return [];
+    const key = chord(accelerator);
+    return tabCommands.some(item => item.command === command && item.accelerator && chord(item.accelerator) === key)
+      ? [command]
+      : [];
+  });
+  bridge.setChannel(WORKSPACE_PANEL_COMMANDS_CHANNEL, installedPanels.length ? (body, sender) => {
+    if (Menu.getApplicationMenu() !== menu) return [];
+    const enabled = (body as { enabled?: unknown } | null)?.enabled;
+    if (Array.isArray(enabled) && enabled.every(id => typeof id === 'string')) {
+      const available = new Set<string>(enabled.filter(id => panelCommandIds.has(id)));
+      panelAvailability.set(sender, available);
+      // The renderer sends its availability again when its window gains focus.
+      const focused = BrowserWindow.getFocusedWindow();
+      if (!focused || focused.webContents === sender) applyPanelAvailability(menu, available);
+    }
+    return nativePanels;
+  } : null);
   if (!tabCommands.includes(palette) || !tabCommands.includes(search)) {
     bridge.setChannel(WORKSPACE_SHORTCUTS_CHANNEL, null);
     return menu;
@@ -173,7 +217,7 @@ export function installHudsonMenu(options: HudsonMenuOptions): Menu {
       if (item === palette) return { ...item, accelerator: nativeKey(body['palette.toggle']) };
       if (item === search) return { ...item, accelerator: nativeKey(body['tabs.switch']) };
       return item;
-    }));
+    }), sender);
     current = body;
     return true;
   });
