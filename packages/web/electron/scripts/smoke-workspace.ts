@@ -358,8 +358,25 @@ async function smoke() {
   await key('Escape');
   await waitFor(active + '.getAttribute("aria-label") === "Address"');
   await settle();
-  assert.deepEqual(await js('[document.activeElement.value, document.activeElement.selectionStart, document.activeElement.selectionEnd, document.activeElement.selectionDirection]'),
-    ['unfinished address', 1, 7, 'backward']);
+  const checkAddressEdit = async () => {
+    const selection = await js('[document.activeElement.value, document.activeElement.selectionStart, document.activeElement.selectionEnd, document.activeElement.selectionDirection]');
+    assert.deepEqual(selection, ['unfinished address', 1, 7, 'backward']);
+  };
+  await checkAddressEdit();
+
+  stage = 'clicking the toolbar palette keeps the in-progress address and selection';
+  const { x, y, width, height } = await js(`document.querySelector('button[aria-label^="Command palette"]').getBoundingClientRect().toJSON()`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
+      type, x: x + width / 2, y: y + height / 2, button: 'left', clickCount: 1,
+    });
+  }
+  await waitFor(inPalette);
+  await key('Escape');
+  assert.equal(await js(active + '.getAttribute("aria-label")'), 'Address');
+  await checkAddressEdit();
+
+  stage = 'return to the embedded web page';
   const guest = 'document.querySelector("webview")';
   await js(guest + '.focus()');
   await waitFor(active + ' === ' + guest);

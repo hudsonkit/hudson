@@ -309,7 +309,7 @@ function TabShellInner({
                     <Plus size={13} />
                   </button>
                 </HudMenu>
-                <ChromeButton label="Command palette (⌘K)" onClick={() => controller.api.runCommand('palette.toggle')}>
+                <ChromeButton preserveFocus label="Command palette (⌘K)" onClick={() => controller.api.runCommand('palette.toggle')}>
                   <Command size={13} />
                 </ChromeButton>
               </div>
@@ -363,11 +363,13 @@ function TabShellInner({
 
 function ChromeButton({
   label,
+  preserveFocus,
   pressed,
   onClick,
   children,
 }: {
   label: string;
+  preserveFocus?: boolean;
   pressed?: boolean;
   onClick: () => void;
   children: ReactNode;
@@ -378,6 +380,8 @@ function ChromeButton({
       aria-label={label}
       title={label}
       aria-pressed={pressed}
+      // Preserve the editor until the palette can capture its owner and selection.
+      onMouseDown={preserveFocus ? (event) => { if (event.button === 0) event.preventDefault(); } : undefined}
       onClick={onClick}
       className={`flex h-7 w-7 items-center justify-center rounded-sm transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
         pressed ? 'text-foreground' : 'text-muted-foreground'
