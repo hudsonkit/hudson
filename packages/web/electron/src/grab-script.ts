@@ -22,9 +22,14 @@ export const GRAB_MARKER = 'data-hudson-grab';
 
 export function grabScript(kind: Exclude<HudsonGrabKind, 'page'>, marker: string, accent = '#4f8cff'): string {
   const config = JSON.stringify({ kind, marker, accent, markerAttr: GRAB_MARKER });
+  return pickerScript(config, false);
+}
+
+/** Shared in-page interaction. The lightweight script has no capture or React code. */
+function pickerScript(config: string, lightweight: boolean): string {
   return `(() => new Promise((resolve) => {
   const C = ${config};
-  if (window.__hudsonGrab) window.__hudsonGrab.cancel();
+  window.__hudsonGrab?.cancel?.();
   const host = document.createElement('div');
   host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
   const shadow = host.attachShadow({ mode: 'closed' });
@@ -38,7 +43,13 @@ export function grabScript(kind: Exclude<HudsonGrabKind, 'page'>, marker: string
   const shield = shadow.querySelector('.shield');
   const box = shadow.querySelector('.box');
   const tag = shadow.querySelector('.tag');
-  (document.documentElement || document.body).appendChild(host);
+  const previous = document.activeElement;
+  const modal = C.requestId && (previous?.closest(':modal') || document.querySelector(':modal'));
+  (modal || document.documentElement || document.body).appendChild(host);
+  if (C.requestId) {
+    shield.tabIndex = -1;
+    shield.focus({ preventScroll: true });
+  }
 
   let done = false;
   let hovered = null;
@@ -47,11 +58,16 @@ export function grabScript(kind: Exclude<HudsonGrabKind, 'page'>, marker: string
     if (done) return;
     done = true;
     removeEventListener('keydown', onKey, true);
+    removeEventListener('pagehide', cancel, true);
+    const restoreFocus = document.activeElement === host;
     host.remove();
+    if (restoreFocus && previous?.isConnected) previous.focus?.({ preventScroll: true });
     delete window.__hudsonGrab;
     resolve(value);
   };
-  window.__hudsonGrab = { cancel: () => finish(null) };
+  const cancel = () => finish(null);
+  window.__hudsonGrab = { requestId: C.requestId, cancel };
+  addEventListener('pagehide', cancel, true);
 
   const under = (x, y) => document.elementsFromPoint(x, y).find((el) => el !== host && !host.contains(el)) || null;
   const draw = (r, label) => {
@@ -70,6 +86,7 @@ export function grabScript(kind: Exclude<HudsonGrabKind, 'page'>, marker: string
   };
 
   const onKey = (e) => {
+    if (C.requestId && ['Enter', ' ', 'Tab'].includes(e.key)) { e.preventDefault(); e.stopPropagation(); }
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(null); }
   };
   addEventListener('keydown', onKey, true);
@@ -94,7 +111,10 @@ export function grabScript(kind: Exclude<HudsonGrabKind, 'page'>, marker: string
     e.preventDefault();
     if (C.kind === 'region') { start = { clientX: e.clientX, clientY: e.clientY }; shield.setPointerCapture(e.pointerId); }
   });
-  shield.addEventListener('pointerup', (e) => {
+  // Keep the shield through click so releasing the pointer cannot activate a link.
+  shield.addEventListener(C.requestId ? 'click' : 'pointerup', (e) => {
+    if (C.requestId && !e.isTrusted) return;
+    e.stopPropagation();
     e.preventDefault();
     if (C.kind === 'region') {
       if (!start) return;
@@ -109,9 +129,27 @@ export function grabScript(kind: Exclude<HudsonGrabKind, 'page'>, marker: string
     }
     const el = under(e.clientX, e.clientY);
     host.style.display = 'none';
-    finish(el ? build(el, null) : null);
+    try { finish(el ? build(el, null) : null); } catch { finish(null); }
   });
 
+${lightweight ? elementBuilder : grabBuilder}
+
+  function implicitRole(el) {
+    const t = el.tagName.toLowerCase();
+    const roles = { a: el.hasAttribute('href') ? 'link' : null, button: 'button', nav: 'navigation', main: 'main', header: 'banner', footer: 'contentinfo',
+      form: 'form', img: 'img', ul: 'list', ol: 'list', li: 'listitem', table: 'table', textarea: 'textbox', select: 'combobox', dialog: 'dialog',
+      h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading', h6: 'heading' };
+    if (t === 'input') {
+      const type = (el.getAttribute('type') || 'text').toLowerCase();
+      return { checkbox: 'checkbox', radio: 'radio', button: 'button', submit: 'button', range: 'slider', search: 'searchbox' }[type] || 'textbox';
+    }
+    return roles[t] || null;
+  }
+
+}))()`;
+}
+
+const grabBuilder = `
   function build(el, region) {
     el.setAttribute(C.markerAttr, C.marker);
     const r = region || el.getBoundingClientRect();
@@ -162,18 +200,6 @@ export function grabScript(kind: Exclude<HudsonGrabKind, 'page'>, marker: string
     return parts.join(' > ');
   }
 
-  function implicitRole(el) {
-    const t = el.tagName.toLowerCase();
-    const roles = { a: el.hasAttribute('href') ? 'link' : null, button: 'button', nav: 'navigation', main: 'main', header: 'banner', footer: 'contentinfo',
-      form: 'form', img: 'img', ul: 'list', ol: 'list', li: 'listitem', table: 'table', textarea: 'textbox', select: 'combobox', dialog: 'dialog',
-      h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading', h6: 'heading' };
-    if (t === 'input') {
-      const type = (el.getAttribute('type') || 'text').toLowerCase();
-      return { checkbox: 'checkbox', radio: 'radio', button: 'button', submit: 'button', range: 'slider', search: 'searchbox' }[type] || 'textbox';
-    }
-    return roles[t] || null;
-  }
-
   function nameOf(el) {
     const label = el.getAttribute('aria-label');
     if (label) return label.trim().slice(0, 200);
@@ -190,11 +216,71 @@ export function grabScript(kind: Exclude<HudsonGrabKind, 'page'>, marker: string
     }
     return null;
   }
-}))()`;
-}
+`;
 
-/** Cancel a running pick in the grab world. */
-export const GRAB_CANCEL_SCRIPT = `window.__hudsonGrab && window.__hudsonGrab.cancel()`;
+// Only this builder crosses into WebKit. Never mark the node, read its value,
+// serialize HTML, or follow a label reference into an editable subtree.
+const elementBuilder = String.raw`
+  function build(el) {
+    const selector = selectorOf(el);
+    if (!selector) return null;
+    const { x, y, width, height } = el.getBoundingClientRect();
+    const role = (el.getAttribute('role') || '').trim().split(/\s+/)[0];
+    return { target: {
+      tagName: el.localName.toLowerCase(), selector,
+      role: /^[a-z][a-z0-9-]{0,39}$/.test(role) ? role : implicitRole(el),
+      accessibleName: nameOf(el), rect: { x, y, width, height },
+    } };
+  }
+
+  function selectorOf(el) {
+    const unique = (s) => {
+      const matches = document.querySelectorAll(s);
+      return matches.length === 1 && matches[0] === el;
+    };
+    const safe = (s) => s && /^[a-zA-Z_][a-zA-Z0-9_-]{0,79}$/.test(s) &&
+      !/(token|secret|password|passwd|api_?key|sk-|ghp_|xox)/i.test(s);
+    if (safe(el.id) && unique('#' + el.id)) return '#' + el.id;
+    const test = el.getAttribute('data-testid');
+    if (safe(test)) {
+      const s = '[data-testid="' + test + '"]';
+      if (unique(s)) return s;
+    }
+    const parts = [];
+    for (let n = el; n && parts.length < 16; n = n.parentElement) {
+      let part = n.localName;
+      if (!/^[a-zA-Z][a-zA-Z0-9-]{0,79}$/.test(part)) return null;
+      let index = 1;
+      for (let p = n.previousElementSibling; p; p = p.previousElementSibling) {
+        if (p.localName === part) index++;
+      }
+      if (index > 1 || n.nextElementSibling) part += ':nth-of-type(' + index + ')';
+      parts.unshift(part);
+      const selector = parts.join(' > ');
+      if (selector.length > 700) return null;
+      if (unique(selector)) return selector;
+    }
+    return null;
+  }
+
+  function nameOf(el) {
+    const field = 'input,textarea,select,option,[contenteditable]';
+    const text = (node) => node && !node.closest(field) && !node.querySelector(field)
+      ? (node.innerText || '').trim() : '';
+    if (el.closest(field)) return null;
+    let label = el.getAttribute('aria-label');
+    if (!label && el.hasAttribute('aria-labelledby')) {
+      label = el.getAttribute('aria-labelledby').split(/\s+/).slice(0, 8)
+        .map((id) => text(document.getElementById(id))).join(' ').trim();
+    }
+    label ||= el.getAttribute('alt') || el.getAttribute('title');
+    if (!label && el.matches('button,a,summary,label,h1,h2,h3,h4,h5,h6,[role=button]')) label = text(el);
+    return label ? label.trim().replace(/\s+/g, ' ').slice(0, 200) || null : null;
+  }
+`;
+
+/** Cancel a rich grab only. */
+export const GRAB_CANCEL_SCRIPT = `window.__hudsonGrab && !window.__hudsonGrab.requestId && window.__hudsonGrab.cancel()`;
 
 /**
  * In the page's main world: React component names and the dev build's source
@@ -223,4 +309,19 @@ export function reactInfoScript(marker: string): string {
 /** Remove the marker without reading React (a page that isn't React, or a failed read). */
 export function clearMarkerScript(marker: string): string {
   return `document.querySelector('[${GRAB_MARKER}="' + ${JSON.stringify(marker)} + '"]')?.removeAttribute('${GRAB_MARKER}')`;
+}
+
+// WebKit passes requestId as a callAsyncJavaScript argument. Electron uses
+// the same functions with a JSON-encoded argument in its isolated world.
+export const ELEMENT_PICK_FUNCTION = '(requestId) => ' +
+  pickerScript('({ kind: "element", accent: "#4f8cff", requestId })', true);
+export const ELEMENT_CANCEL_FUNCTION =
+  '(requestId) => { const pick = window.__hudsonGrab; if (pick?.requestId === requestId) pick.cancel(); }';
+
+export function elementPickScript(requestId: string): string {
+  return `(${ELEMENT_PICK_FUNCTION})(${JSON.stringify(requestId)})`;
+}
+
+export function cancelElementPickScript(requestId: string): string {
+  return `(${ELEMENT_CANCEL_FUNCTION})(${JSON.stringify(requestId)})`;
 }

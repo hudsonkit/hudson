@@ -43,6 +43,7 @@ import {
   HUDSON_GUESTS_CHANNEL,
   type HudsonBrowserDriver,
   type HudsonBrowserEvent,
+  type HudsonElementPick,
   type HudsonGrabKind,
   type HudsonGrabResult,
   type HudsonGuestsEvent,
@@ -84,7 +85,9 @@ export interface BrowserViewProps {
   onFavicon?: (url: string | null) => void;
   /** Called when a page settles with a URL/title so the app can record history. */
   onVisit?: (entry: { url: string; title: string }) => void;
-  /** Turns on the grab buttons. Gets what the person picked. */
+  /** Use the shared, lightweight element picker for the element button, even when onGrab is also set. */
+  onElementPick?: (pick: HudsonElementPick) => void;
+  /** Enable rich element, region and page grabs. onElementPick takes precedence for elements. */
   onGrab?: (grab: BrowserGrab) => void;
   /** Optional handler for sending captured console output to chat. */
   onSendConsole?: (entries: readonly BrowserConsoleEntry[], page: { url: string; title: string }) => void;
@@ -275,6 +278,7 @@ function BrowserViewReady(props: BrowserViewProps) {
     onTitle,
     onFavicon,
     onVisit,
+    onElementPick,
     onGrab,
     onSendConsole,
     actions,
@@ -308,6 +312,7 @@ function BrowserViewReady(props: BrowserViewProps) {
   const [crashed, setCrashed] = useState(false);
   const [driver, setDriver] = useState<HudsonBrowserDriver | null>(null);
   const [grabbing, setGrabbing] = useState<HudsonGrabKind | null>(null);
+  const cancelActiveGrab = useRef<(() => void) | null>(null);
   const [devtoolsOpen, setDevtoolsOpen] = useState(false);
   const [pipOpen, setPipOpen] = useState(false);
   const [viewportPreset, setViewportPreset] = useState<BrowserViewportPreset>('desktop');
@@ -656,20 +661,37 @@ function BrowserViewReady(props: BrowserViewProps) {
     reload(event.shiftKey);
   };
 
+  // Switching tabs hides the guest without unmounting it.
+  useEffect(() => () => cancelActiveGrab.current?.(), [browser, guestId, tab.visible]);
+
   const grab = async (kind: HudsonGrabKind) => {
-    if (guestId === null || !browser || !onGrab) return;
-    if (grabbing) {
-      void browser.request({ op: 'grab.cancel', guestId }).catch(() => {});
+    if (guestId === null || !browser) return;
+    if (cancelActiveGrab.current) {
+      cancelActiveGrab.current();
       return;
     }
+    const cancel = () => {
+      cancelActiveGrab.current = null;
+      setGrabbing(null);
+      void browser.request({ op: 'grab.cancel', guestId }).catch(() => {});
+    };
+    cancelActiveGrab.current = cancel;
     setGrabbing(kind);
     try {
-      const result = (await browser.request({ op: 'grab', guestId, kind })) as HudsonGrabResult;
-      if (result) onGrab(result);
+      if (kind === 'element' && onElementPick) {
+        const pick = (await browser.request({ op: 'element.pick', guestId })) as HudsonElementPick | null;
+        if (pick && cancelActiveGrab.current === cancel) onElementPick(pick);
+      } else if (onGrab) {
+        const result = (await browser.request({ op: 'grab', guestId, kind })) as HudsonGrabResult;
+        if (result && cancelActiveGrab.current === cancel) onGrab(result);
+      }
     } catch {
       // The page went away or refused; nothing was picked.
     } finally {
-      setGrabbing(null);
+      if (cancelActiveGrab.current === cancel) {
+        cancelActiveGrab.current = null;
+        setGrabbing(null);
+      }
     }
   };
 
@@ -827,11 +849,13 @@ function BrowserViewReady(props: BrowserViewProps) {
                 {errorCount > 0 ? errorCount : warningCount}
               </button>
             ) : null}
+            {onElementPick || onGrab ? (
+              <ToolButton label={grabbing === 'element' ? 'Cancel pick' : 'Pick an element'} active={grabbing === 'element'} disabled={guestId === null} onClick={() => void grab('element')}>
+                <path d="M3 3l4.5 10 1.5-4 4-1.5z" />
+              </ToolButton>
+            ) : null}
             {onGrab ? (
               <>
-                <ToolButton label={grabbing === 'element' ? 'Cancel pick' : 'Pick an element'} active={grabbing === 'element'} disabled={guestId === null} onClick={() => void grab('element')}>
-                  <path d="M3 3l4.5 10 1.5-4 4-1.5z" />
-                </ToolButton>
                 <ToolButton label={grabbing === 'region' ? 'Cancel area' : 'Capture an area'} active={grabbing === 'region'} disabled={guestId === null} onClick={() => void grab('region')}>
                   <path d="M2.5 5V2.5H5M11 2.5h2.5V5M13.5 11v2.5H11M5 13.5H2.5V11" />
                 </ToolButton>

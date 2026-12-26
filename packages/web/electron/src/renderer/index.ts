@@ -10,6 +10,7 @@ export { BROWSER_TAB_APP_ID, DEFAULT_BROWSER_PARTITION } from '../browser-defaul
 export { browserTabApp, readBrowserTabParams } from './tab-app';
 export type { BrowserTabOptions, BrowserTabParams, BrowserTabViewOptions } from './tab-app';
 export { BrowserView } from './BrowserView';
+export type { HudsonElementPick } from 'hudsonkit/bridge-protocol';
 export type {
   BrowserDriverControls,
   BrowserDriverPlacement,

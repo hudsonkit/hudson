@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlatformProvider, WEB_ADAPTER, type PlatformAdapter, type PlatformChannelBridge } from 'hudsonkit/context';
 import { TabArea } from 'hudsonkit/workspace';
@@ -149,6 +149,74 @@ describe('BrowserView', () => {
   it('shows a placeholder where there is no <webview>', () => {
     render(<BrowserView url="https://example.com" partition="persist:hudson-test-browser" />);
     expect(screen.getByText('Web pages open in the desktop app.')).toBeTruthy();
+  });
+});
+
+describe('BrowserView element picker', () => {
+  const pick = {
+    page: { url: payload.page.url },
+    target: { tagName: 'button', selector: '#save', role: 'button', accessibleName: 'Save', rect: payload.target.rect },
+  };
+
+  async function mountPicker(ui: React.ReactElement, response = Promise.resolve(pick)) {
+    withWebviewTag();
+    const base = hostChannels(['hudson.browser', 'hudson.guests']);
+    const request = vi.fn(async (body?: unknown) => {
+      const { op, kind } = body as { op: string; kind?: string };
+      if (op === 'element.pick') return response;
+      if (op === 'grab') return { kind, payload };
+      return op === 'drivers' ? [] : null;
+    });
+    const channels = {
+      ...base,
+      channel: (name: string) => name === 'hudson.browser' ? { ...base.channel(name), request } : base.channel(name),
+    };
+    const { container, unmount } = renderWith({ ...WEB_ADAPTER, channels }, ui);
+    await waitFor(() => expect(container.querySelector('webview')).toBeTruthy());
+    fireEvent(container.querySelector('webview')!, new Event('dom-ready'));
+    return { request, unmount };
+  }
+  const button = (name: string) => screen.getByRole('button', { name });
+
+  it('prefers the lightweight picker for elements and keeps rich captures for other buttons', async () => {
+    const onElementPick = vi.fn();
+    const onGrab = vi.fn();
+    const { request } = await mountPicker(
+      <BrowserView url={pick.page.url} partition="persist:hudson-browser" onElementPick={onElementPick} onGrab={onGrab} />,
+    );
+    fireEvent.click(button('Pick an element'));
+    await waitFor(() => expect(onElementPick).toHaveBeenCalledWith(pick));
+    expect(request).toHaveBeenCalledWith({ op: 'element.pick', guestId: 7 });
+    expect(onGrab).not.toHaveBeenCalled();
+    fireEvent.click(button('Capture an area'));
+    await waitFor(() => expect(onGrab).toHaveBeenCalledWith({ kind: 'region', payload }));
+  });
+
+  it('keeps rich element grabs for onGrab-only callers', async () => {
+    const onGrab = vi.fn();
+    await mountPicker(<BrowserView url={pick.page.url} partition="persist:hudson-browser" onGrab={onGrab} />);
+    fireEvent.click(button('Pick an element'));
+    await waitFor(() => expect(onGrab).toHaveBeenCalledWith({ kind: 'element', payload }));
+  });
+
+  it('offers only the element button for narrow picks and drops responses after cancel or unmount', async () => {
+    const onElementPick = vi.fn();
+    let answer!: (value: typeof pick) => void;
+    const response = new Promise<typeof pick>((resolve) => { answer = resolve; });
+    const { request, unmount } = await mountPicker(
+      <BrowserView url={pick.page.url} partition="persist:hudson-browser" onElementPick={onElementPick} />,
+      response,
+    );
+    expect(screen.queryByRole('button', { name: /Capture (an area|the page)/ })).toBeNull();
+    fireEvent.click(button('Pick an element'));
+    fireEvent.click(button('Cancel pick'));
+    expect(request).toHaveBeenLastCalledWith({ op: 'grab.cancel', guestId: 7 });
+    fireEvent.click(button('Pick an element'));
+    expect(request).toHaveBeenLastCalledWith({ op: 'element.pick', guestId: 7 });
+    unmount();
+    expect(request).toHaveBeenLastCalledWith({ op: 'grab.cancel', guestId: 7 });
+    await act(async () => { answer(pick); });
+    expect(onElementPick).not.toHaveBeenCalled();
   });
 });
 

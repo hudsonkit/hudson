@@ -90,6 +90,19 @@ export interface HudsonBrowserRect {
   height: number;
 }
 
+/** A single element picked by the person in a browser, without a screenshot or DOM dump. */
+export interface HudsonElementPick {
+  page: { url: string };
+  target: {
+    tagName: string;
+    selector: string;
+    role: string | null;
+    accessibleName: string | null;
+    /** In the page's viewport, CSS pixels. */
+    rect: HudsonBrowserRect;
+  };
+}
+
 /** A PNG of a guest, or part of it, in CSS pixels of the page's viewport. */
 export interface HudsonBrowserCapture {
   dataUrl: string;
@@ -143,8 +156,11 @@ export type HudsonDevToolsMode = 'right' | 'bottom' | 'undocked' | 'detach';
 /** Shell → main, as `channel.request` bodies on HUDSON_BROWSER_CHANNEL. */
 export type HudsonBrowserRequest =
   | { op: 'capture'; guestId: number; rect?: HudsonBrowserRect }
+  /** Answers with a HudsonElementPick, or null on cancellation. */
+  | { op: 'element.pick'; guestId: number }
   /** Start picking in the page. Answers when the person picks or cancels. */
   | { op: 'grab'; guestId: number; kind?: HudsonGrabKind; capture?: boolean }
+  /** Cancel the guest's active element pick or grab. */
   | { op: 'grab.cancel'; guestId: number }
   /** Take the page back from the agent that drives it. */
   | { op: 'takeover'; guestId: number }

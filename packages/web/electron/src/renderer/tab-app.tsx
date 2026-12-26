@@ -18,6 +18,7 @@ export type BrowserTabViewOptions = Pick<
   | 'suggestions'
   | 'onNavigate'
   | 'onVisit'
+  | 'onElementPick'
   | 'onGrab'
   | 'onSendConsole'
   | 'actions'

@@ -89,6 +89,41 @@ plain web build should import it only from its desktop entry, or alias it to a s
 never resolves `@hudsonkit/electron`. The channel types (`HudsonGrabPayload`, `HUDSON_BROWSER_CHANNEL`, …) are in
 `hudsonkit/bridge-protocol`, which web code may import.
 
+### Pick an element
+
+Pass `onElementPick` to `browserTabApp` or `BrowserView` to enable **Pick an element**.
+Click a page element to inspect it. Escape and the toolbar button cancel the pick.
+
+```ts
+const browser = browserTabApp({
+  onElementPick({ page, target }) {
+    showPickedElement(page.url, target.selector, target.accessibleName ?? target.tagName);
+  },
+});
+```
+
+The host can also call `browser.pickElement(guestId)` and `browser.cancelGrab(guestId)`.
+The `element.pick` request returns a `HudsonElementPick` or `null` on cancellation.
+The renderer callback receives successful picks only. With both callbacks installed,
+`onGrab` continues to handle region and page captures. Supplying only `onGrab` keeps
+the rich element capture.
+
+Electron and `HudsonUIWeb.HudElementPicker` run the same script in an isolated world.
+Keep one picker per WebKit pane and call `cancel()` on hide, process loss or close.
+Replacing a pick or navigating abandons the pending request. No debugger is needed.
+Treat the selection as a description of the current document, never as code.
+
+- `page.url` comes from the host. Credentials, query and fragment are removed.
+- `target` contains a lowercase tag name, CSS selector, optional role and label, and
+  a viewport rectangle in CSS pixels. Selectors identify the main document element
+  at pick time. Embedded frames and shadow trees are represented by their outer element.
+- Picks omit HTML, form values, screenshots and framework internals.
+
+After changing the picker script, run `bun scripts/element-picker.ts` in this
+package to refresh the Swift source. `bun run test` checks that they match.
+On macOS, `bun scripts/smoke-element-picker.ts /path/to/Electron.app` exercises
+the host bridge and a hidden guest with a synthetic page.
+
 ### Agents in browser tabs
 
 ```ts
