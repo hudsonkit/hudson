@@ -43,7 +43,7 @@ If your app has its own preload, call `exposeHudsonBridge()` from `@hudsonkit/el
 
 ### TabShell commands
 
-If your renderer uses `TabShell`, opt into its palette and tab search in the main process.
+If your renderer uses `TabShell`, install its menu before loading the page.
 The default menu keeps the existing `TabArea` bindings.
 
 ```ts
@@ -52,9 +52,15 @@ import { installHudsonMenu, TAB_SHELL_MENU_COMMANDS } from '@hudsonkit/electron/
 installHudsonMenu({ bridge, tabCommands: TAB_SHELL_MENU_COMMANDS });
 ```
 
-On macOS, ⌘⇧P opens the command palette and ⌘P searches tabs, even inside a browser guest.
-On other platforms the renderer handles Ctrl+Shift+P and Ctrl+P, leaving terminal control
-keys to the shell. The palette button and ⌘K in the page also offer **Switch Tab…**.
+On macOS, `⌘,` opens Settings, ⌘⇧P opens the command palette and ⌘P searches tabs, even
+inside a browser guest. Other platforms handle Ctrl shortcuts in the page so terminal
+control keys still reach the shell. The palette also offers **Settings…** and **Switch Tab…**.
+
+Settings applies appearance and named themes live. The palette and tab search shortcuts
+can be changed or reset together. The host checks both against reserved shortcuts and
+extra menu accelerators before accepting either change. Windows sharing an origin and
+session sync their preferences. On macOS the focused window supplies the application
+menu bindings. Read `Menu.getApplicationMenu()` for the current menu after a change.
 
 Escape returns to the previous input, including an unfinished address and its selection.
 Choosing a loaded browser tab resumes the page. A tab still opening focuses the address bar.
@@ -186,10 +192,11 @@ bun run typecheck
 bun run check:consumer   # packs hudsonkit and this package, and builds throwaway apps outside the repo
 ```
 
-On macOS, `bun scripts/smoke-workspace.ts /path/to/Electron.app` runs a hidden window with
+On macOS, `bun scripts/smoke-workspace.ts /path/to/Electron.app` runs hidden windows with
 a synthetic browser page and simulated terminal transport. It checks workspace restore,
-native menu callbacks through the preload, Chromium keyboard events, tab search and focus
-return. The hidden window cannot receive system keyboard shortcuts.
+native menu callbacks through the preload, Chromium keyboard events, tab search, focus
+return, theme changes and shortcut sync, persistence and reset. The hidden windows cannot
+receive system keyboard shortcuts.
 
 `check:consumer` builds three apps with no monorepo aliases or hoisting. A web-only app must build without this package
 and contain no browser view code. An app that imports only `./browser` must build without hudsonkit's optional peers.

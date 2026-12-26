@@ -1,0 +1,161 @@
+{
+  "settings": {
+    "id": "settings.open",
+    "shortcut": "Mod+,"
+  },
+  "appearance": [
+    "system",
+    "light",
+    "dark"
+  ],
+  "defaults": {
+    "palette.toggle": "Mod+Shift+P",
+    "tabs.switch": "Mod+P"
+  },
+  "cases": [
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+Shift+P",
+        "tabs.switch": "Mod+P"
+      },
+      "valid": true
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+Shift+K",
+        "tabs.switch": "Mod+Shift+L"
+      },
+      "valid": true
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+P",
+        "tabs.switch": "Mod+Shift+P"
+      },
+      "valid": true
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+B",
+        "tabs.switch": "Mod+U"
+      },
+      "valid": true
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+Shift+L",
+        "tabs.switch": "Mod+Shift+L"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+Shift+P",
+        "tabs.switch": "Mod+W"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+K",
+        "tabs.switch": "Mod+P"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+J",
+        "tabs.switch": "Mod+P"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+L",
+        "tabs.switch": "Mod+P"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+Shift+T",
+        "tabs.switch": "Mod+P"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+Q",
+        "tabs.switch": "Mod+P"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+Shift+P",
+        "tabs.switch": "Mod+Shift+Q"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Cmd+Shift+P",
+        "tabs.switch": "Mod+P"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+Alt+B",
+        "tabs.switch": "Mod+P"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+Shift+p",
+        "tabs.switch": "Mod+P"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+,",
+        "tabs.switch": "Mod+P"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+Shift+P",
+        "tabs.switch": "Mod+P "
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+Shift+P",
+        "tabs.switch": 5
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {},
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+P"
+      },
+      "valid": false
+    },
+    {
+      "shortcuts": {
+        "palette.toggle": "Mod+Shift+P",
+        "tabs.switch": "Mod+P",
+        "tabs.close": "Mod+D"
+      },
+      "valid": false
+    }
+  ]
+}

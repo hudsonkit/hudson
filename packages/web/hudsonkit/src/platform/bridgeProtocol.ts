@@ -264,3 +264,10 @@ export function isActivitySnapshot(value: unknown): value is ActivitySnapshot {
     Array.isArray(v.controls)
   );
 }
+
+export {
+  DEFAULT_WORKSPACE_SHORTCUTS,
+  WORKSPACE_SHORTCUTS_CHANNEL,
+  isWorkspaceShortcuts,
+  type WorkspaceShortcuts,
+} from './workspaceShortcuts';

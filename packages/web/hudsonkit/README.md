@@ -122,6 +122,7 @@ commands or `tabs.current?.runCommand('tabs.switch')` for open tabs. The
 | --- | --- | --- |
 | Toggle the command palette | ⌘⇧P | Ctrl+Shift+P |
 | Search open tabs, including hidden docks | ⌘P | Ctrl+P |
+| Open Settings | ⌘, | Ctrl+, |
 
 The page also accepts Mod+K for commands. A plain web page keeps Print unless
 you enable tab `keyBindings`. In Electron, opt in to the native menu with
@@ -130,13 +131,33 @@ you enable tab `keyBindings`. In Electron, opt in to the native menu with
 
 Type words in any order, use ↑ and ↓ to select, then press Enter to run.
 Escape returns to the original control and selection, even after switching
-modes. Give app commands unique IDs outside `tabs.*` and `palette.toggle`.
+modes. Give app commands unique IDs outside `tabs.*`, `settings.open` and `palette.toggle`.
 If an action targets a changing object within a tab, set its `targetId` to
 that object's ID so an old selection cannot run against a new target.
 
 To focus a specific control after switching tabs, mark it with
 `data-hudson-command-focus`. The shell falls back to `data-hudson-restore-focus`
 and then the tab button. A delayed mount yields to any intervening user focus.
+
+### Workspace settings
+
+Use the gear, choose Settings in the palette or call
+`tabs.current?.runCommand('settings.open')`. The dialog uses the active
+`ThemeProvider` for live System, Light or Dark appearance and the Hudson,
+Editorial and Drafting themes. With `managedTheme={false}` and no parent
+provider, the shell hides appearance controls. URL previews are temporary.
+
+Edit both shortcuts together, then choose **Apply shortcuts**. **Reset shortcuts**
+restores the default pair. Explicit page bindings for either command take
+precedence. Each origin stores the pair separately from its theme and tab layout
+under `hudson.workspaceShortcuts.v1`. A macOS command bridge must advertise the
+`hudson.workspaceShortcuts` channel to enable editing. Its request receives
+the full pair and returns `true` after the native menu accepts it.
+
+Other shells can mount `WorkspaceSettings` from `hudsonkit/workspace` with
+`shortcuts`, an async `onApply` returning whether the change was accepted,
+and `onClose`. Use `isWorkspaceShortcuts` and `DEFAULT_WORKSPACE_SHORTCUTS`
+from `hudsonkit/bridge-protocol` for the same validation and defaults in a host.
 
 ### Restoring a workspace
 

@@ -6,14 +6,15 @@
 // tab's app drives the chrome, the way the focused window does in
 // WorkspaceShell.
 // ---------------------------------------------------------------------------
-import { useCallback, useEffect, useImperativeHandle, useMemo, useState, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react';
 import { HudMenu, type HudMenuEntry } from '../../components/behaviors/HudMenu';
 import NavigationBar from '../../components/chrome/NavigationBar';
 import StatusBar from '../../components/chrome/StatusBar';
 import CommandPalette, { type CommandOption } from '../../components/overlays/CommandPalette';
-import { detectApplePlatform } from '../../hooks/useCommandShortcuts';
-import { Command, PanelBottom, PanelRightOpen, Plus } from '../../icons';
+import { detectApplePlatform, parseShortcut } from '../../hooks/useCommandShortcuts';
+import { Command, PanelBottom, PanelRightOpen, Plus, Settings } from '../../icons';
 import { usePlatform } from '../../platform/PlatformContext';
+import type { WorkspaceShortcuts } from '../../platform/workspaceShortcuts';
 import { usePlatformLayout } from '../../platform/usePlatformLayout';
 import { HudsonThemeScript, ThemeProvider, useOptionalTheme, type HudsonTemplate, type HudsonTheme } from '../../theme';
 import { activityKey, type ActivityRef, type PlatformActivityBridge } from '../../types/activity';
@@ -21,13 +22,15 @@ import type { HudsonApp } from '../../types/app';
 import type { OpenTabPlacement, OpenTabRequest, TabCycleScope, TabSelectTarget, TabStore } from '../../types/tabs';
 import type { HudsonWorkspace } from '../../types/workspace';
 import { AppProviderStack, useAppHooks, type AppHookData } from '../shared/appHost';
+import { WorkspaceSettings } from '../settings/WorkspaceSettings';
+import { useWorkspaceShortcuts } from '../settings/useWorkspaceShortcuts';
 import { ActivityIndicator, type ActivityKindLabel } from './ActivityIndicator';
 import { useTabsController, type TabsHandle } from './controller';
 import { dockOf, findGroup, mainGroups, visibleGroups } from './layout';
 import { createLocalTabStore } from './store';
 import type { TabLifecycleOptions } from './lifecycle';
 import { TabAreaView } from './TabArea';
-import { workspaceShortcut } from './workspaceCommands';
+import { WORKSPACE_SETTINGS_COMMAND, workspaceShortcut } from './workspaceCommands';
 
 export interface TabShellProps {
   workspace: HudsonWorkspace;
@@ -85,7 +88,10 @@ export function TabShell({ managedTheme = true, defaultTheme = 'system', default
   );
 }
 
-type Palette = 'commands' | 'tabs' | 'cancel' | 'commit' | 'app';
+const subscribePlatform = () => () => {};
+const serverPlatform = () => false;
+
+type Palette = 'commands' | 'tabs' | 'settings' | 'cancel' | 'commit' | 'app';
 
 function TabShellInner({
   workspace,
@@ -109,6 +115,17 @@ function TabShellInner({
 }) {
   const platform = usePlatform();
   const { navTotalHeight } = usePlatformLayout();
+  const settings = useWorkspaceShortcuts();
+  const apple = useSyncExternalStore(subscribePlatform, detectApplePlatform, serverPlatform);
+  const explicit = !platform.commands && typeof keyBindings === 'object' ? keyBindings : undefined;
+  const shortcuts = settings.shortcuts;
+  const keepPrint = !platform.commands && platform.isSSR && !keyBindings && shortcuts['tabs.switch'] === 'Mod+P';
+  const paletteKey = explicit?.['palette.toggle'] ?? shortcuts['palette.toggle'];
+  const searchKey = explicit?.['tabs.switch'] ?? (keepPrint ? '' : shortcuts['tabs.switch']);
+  const settingsKey = explicit?.['settings.open'] ?? WORKSPACE_SETTINGS_COMMAND.shortcut;
+  const format = (key: string) => apple ? key.replace(/^Mod\+/, '⌘').replace('Shift+', '⇧') : key.replace(/^Mod\+/, 'Ctrl+');
+  const settingsLabel = format(settingsKey);
+  const searchLabel = format(searchKey);
   const [palette, setPalette] = useState<Palette>('cancel');
   const mode = palette === 'commands' || palette === 'tabs' ? palette : null;
   const defaultStore = useMemo(() => createLocalTabStore(), []);
@@ -128,8 +145,9 @@ function TabShellInner({
     initialTabs: seed,
     selectTarget,
     cycleScope,
-    onSwitch: () => setPalette('tabs'),
-    onTogglePalette: () => setPalette((current) => current === 'commands' ? 'cancel' : 'commands'),
+    onOpenSettings: () => setPalette('settings'),
+    onSwitch: () => setPalette(current => current === 'settings' ? current : 'tabs'),
+    onTogglePalette: () => setPalette(current => current === 'settings' ? current : current === 'commands' ? 'cancel' : 'commands'),
   });
   useImperativeHandle(ref, () => controller.api, [controller.api]);
 
@@ -166,22 +184,22 @@ function TabShellInner({
   // Native menu, page bindings and the palette all dispatch through runCommand.
   const { runCommand } = controller.api;
   useEffect(() => {
-    const apple = detectApplePlatform();
+    if (palette === 'settings') return;
     const onKey = (event: KeyboardEvent) => {
-      const id = workspaceShortcut(event, apple, !!platform.commands);
+      const id = workspaceShortcut(event, apple, !!platform.commands, shortcuts);
       if (!id || controller.pendingClose) return;
       if (!platform.commands) {
         // TabArea owns explicit bindings, including unbound commands.
         if (typeof keyBindings === 'object' && keyBindings[id] !== undefined) return;
         // A plain web page keeps Print unless the host opted in to tab bindings.
-        if (id === 'tabs.switch' && platform.isSSR && !keyBindings) return;
+        if (id === 'tabs.switch' && keepPrint) return;
       }
       event.preventDefault();
       if (!event.repeat) runCommand(id);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [platform.commands, platform.isSSR, keyBindings, runCommand, controller.pendingClose]);
+  }, [apple, platform.commands, keepPrint, keyBindings, runCommand, controller.pendingClose, palette, shortcuts]);
 
   const commands = useMemo<CommandOption[]>(() => {
     if (!mode) return [];
@@ -191,10 +209,13 @@ function TabShellInner({
       const targetId = JSON.stringify([layout.focusedGroup, focusedId]);
       // Reserve the shell namespace. A focused app cannot impersonate a tab action.
       for (const option of focusedHooks?.commands ?? []) {
-        if (option.id === 'palette.toggle' || option.id.startsWith('tabs.')) continue;
+        if (option.id === 'palette.toggle' || option.id === 'settings.open' || option.id.startsWith('tabs.')) continue;
         list.push({ ...option, targetId: option.targetId ?? targetId });
       }
-      list.push(...controller.commands.map(option => ({ ...option, targetId })));
+      list.push(...controller.commands.map(option => ({
+        ...option, targetId, shortcut: option.id === 'tabs.switch' ? searchLabel : option.shortcut,
+      })));
+      list.push({ id: 'settings.open', label: 'Settings…', shortcut: settingsLabel, action: () => runCommand('settings.open') });
       for (const app of apps) {
         list.push({ id: `tabs.new.${app.id}`, label: `New ${app.name} Tab`, action: () => openApp(app) });
       }
@@ -218,7 +239,20 @@ function TabShellInner({
       });
     }
     return list;
-  }, [apps, controller.api, controller.commands, focusedHooks?.commands, focusedId, layout, mode, openApp]);
+  }, [apps, controller.api, controller.commands, focusedHooks?.commands, focusedId, layout, mode, openApp, runCommand, searchLabel, settingsLabel]);
+
+  function conflict(next: WorkspaceShortcuts) {
+    const declared = [
+      ...Object.entries(explicit ?? {}).map(([id, shortcut]) => ({ label: id, shortcut })),
+      ...hooks.flatMap(hook => hook.commands ?? []),
+    ];
+    for (const { label, shortcut } of declared) {
+      const parsed = shortcut && parseShortcut(shortcut);
+      if (!parsed || parsed.alt || !(parsed.mod || (!apple && parsed.ctrl))) continue;
+      const chord = 'Mod+' + (parsed.shift ? 'Shift+' : '') + parsed.key.toUpperCase();
+      if (Object.values(next).includes(chord)) return 'This shortcut is already used by ' + label + '.';
+    }
+  }
 
   // The activity indicator opens an activity's tab: the open one whose
   // activityRef matches, else a new tab from the app that views that kind.
@@ -309,8 +343,19 @@ function TabShellInner({
                     <Plus size={13} />
                   </button>
                 </HudMenu>
-                <ChromeButton preserveFocus label="Command palette (⌘K)" onClick={() => controller.api.runCommand('palette.toggle')}>
+                <ChromeButton
+                  preserveFocus
+                  label={paletteKey ? `Command palette (${format(paletteKey)})` : 'Command palette'}
+                  onClick={() => runCommand('palette.toggle')}
+                >
                   <Command size={13} />
+                </ChromeButton>
+                <ChromeButton
+                  preserveFocus
+                  label={settingsLabel ? `Settings (${settingsLabel})` : 'Settings'}
+                  onClick={() => runCommand('settings.open')}
+                >
+                  <Settings size={13} />
                 </ChromeButton>
               </div>
             </>
@@ -321,7 +366,7 @@ function TabShellInner({
       <main className="relative min-h-0 flex-1">
         <TabAreaView
           controller={controller}
-          paletteFocus={palette === 'commands' || palette === 'tabs' ? 'open' : palette}
+          paletteFocus={palette === 'commands' || palette === 'tabs' || palette === 'settings' ? 'open' : palette}
           keyBindings={keyBindings}
           activities={activities}
           lifecycle={lifecycle}
@@ -348,11 +393,22 @@ function TabShellInner({
         />
       </div>
 
+      {palette === 'settings' && !controller.pendingClose && (
+        <WorkspaceSettings
+          shortcuts={{ 'palette.toggle': paletteKey, 'tabs.switch': explicit?.['tabs.switch'] ?? shortcuts['tabs.switch'] }}
+          onApply={settings.save}
+          busy={settings.busy}
+          notice={settings.notice}
+          readOnly={settings.locked || explicit?.['palette.toggle'] !== undefined || explicit?.['tabs.switch'] !== undefined}
+          conflict={conflict}
+          onClose={() => setPalette('cancel')}
+        />
+      )}
       <CommandPalette
         isOpen={!!mode && !controller.pendingClose}
         mode={mode ?? undefined}
         onClose={(executed) => {
-          if (executed?.id === 'tabs.switch') return; // Stay open in search mode.
+          if (executed?.id === 'tabs.switch' || executed?.id === 'settings.open') return;
           setPalette(!executed ? 'cancel' : executed.id.startsWith('tabs.') ? 'commit' : 'app');
         }}
         commands={commands}

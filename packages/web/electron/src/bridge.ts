@@ -13,6 +13,7 @@ import {
   HUDSON_BRIDGE_VERSION,
   HUDSON_ELECTRON_EVENT,
   HUDSON_ELECTRON_REQUEST,
+  WORKSPACE_SHORTCUTS_CHANNEL,
   isActivitySnapshot,
   type HudsonBridgeEvent,
   type HudsonBridgeHello,
@@ -116,6 +117,12 @@ export function createHudsonBridge(options: HudsonBridgeOptions = {}): HudsonBri
       case 'channel.request':
       case 'channel.post': {
         if (typeof m.channel !== 'string') throw new HudsonBridgeError('malformed_request');
+        // The application menu is shared across windows. Only a trusted,
+        // attached top-level page may change it, even with a custom allow().
+        if (m.channel === WORKSPACE_SHORTCUTS_CHANNEL && (
+          !pages.has(event.sender) || event.sender.isDestroyed() ||
+          event.senderFrame !== event.sender.mainFrame || !['window', 'offscreen'].includes(event.sender.getType())
+        )) throw new HudsonBridgeError('not_allowed');
         const handler = channels.get(m.channel);
         if (!handler) throw new HudsonBridgeError('unknown_channel', `No host channel "${m.channel}"`);
         const result = await handler(m.body, event.sender);

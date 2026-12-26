@@ -102,8 +102,8 @@ async function launch() {
     writeFileSync(join(work, 'index.html'), `<!doctype html><meta charset="utf-8">
       <link rel="stylesheet" href="style.css"><input id="search" aria-label="Search"><div id="root" style="width:1150px;height:780px"></div>
       <script defer src="fixture.js"></script>`);
-    writeFileSync(join(work, 'input.css'), `@import "tailwindcss" source(none);
-      @source "./hudsonkit/workspace/tabs"; @source "./hudsonkit/components/overlays/CommandPalette.tsx"; @source "./hudsonkit/components/TerminalRelay.tsx";`);
+    writeFileSync(join(work, 'input.css'), `@import "./hudsonkit/styles/bundle.css";
+      @source "./electron-src/renderer";`);
     const css = Bun.spawnSync([join(root, 'node_modules/.bin/tailwindcss'), '-i', 'input.css', '-o', 'style.css'], { cwd: work });
     assert.equal(css.exitCode, 0, css.stderr.toString());
     // Both the guest bridge and the renderer must exercise this checkout,
@@ -137,7 +137,7 @@ async function launch() {
 }
 
 async function smoke() {
-  const { app, BrowserWindow, dialog, session } = await import('electron');
+  const { app, BrowserWindow, Menu, dialog, session } = await import('electron');
   const { createHudsonBridge } = await import('../src/bridge');
   const { installHudsonMenu, TAB_SHELL_MENU_COMMANDS } = await import('../src/menu');
   const { installGuests } = await import('../src/guests');
@@ -158,15 +158,23 @@ async function smoke() {
   app.on('activate', () => fail('Unexpected activation'));
   app.setAppLogsPath(app.getPath('userData'));
   await app.whenReady();
-  const win = new BrowserWindow({
-    show: false, focusable: false, skipTaskbar: true, width: 1250, height: 850,
-    webPreferences: {
-      offscreen: true, backgroundThrottling: false, sandbox: true, contextIsolation: true, nodeIntegration: false,
-      webviewTag: true, preload: join(work, 'preload-entry.cjs'),
-    },
-  });
-  win.on('show', () => fail('Window became visible'));
-  win.on('focus', () => fail('Window took focus'));
+  const bridge = createHudsonBridge();
+  function hiddenWindow() {
+    const win = new BrowserWindow({
+      show: false, focusable: false, skipTaskbar: true, width: 1250, height: 850,
+      webPreferences: {
+        offscreen: true, backgroundThrottling: false, sandbox: true, contextIsolation: true, nodeIntegration: false,
+        webviewTag: true, preload: join(work, 'preload-entry.cjs'),
+      },
+    });
+    win.on('show', () => fail('Window became visible'));
+    win.on('focus', () => fail('Window took focus'));
+    win.webContents.on('console-message', (details) => { if (details.level === 'error') logs.push(details.message); });
+    bridge.attach(win.webContents);
+    installGuests(win, bridge);
+    return win;
+  }
+  const win = hiddenWindow();
   const wc = win.webContents;
   wc.session.webRequest.onBeforeRequest((req, cb) => cb({ cancel: !req.url.startsWith('file:') }));
   const page = session.fromPartition('persist:hudson-browser');
@@ -175,17 +183,13 @@ async function smoke() {
     const title = new URL(req.url).pathname === '/' ? 'Start' : 'Docs';
     return new Response('<!doctype html><title>' + title + '</title><input id=entry value=sample>', { headers: { 'Content-Type': 'text/html' } });
   });
-  const bridge = createHudsonBridge();
-  bridge.attach(wc);
-  installGuests(win, bridge);
   const browser = installBrowser({ bridge });
-  wc.on('console-message', (details) => { if (details.level === 'error') logs.push(details.message); });
   wc.debugger.attach('1.3');
   const js = (code: string) => wc.executeJavaScript(code);
   const settle = () => js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
-  async function waitFor(condition: string) {
+  async function waitFor(condition: string, contents = wc) {
     for (let i = 0; i < 150; i++) {
-      if (await js(condition)) return;
+      if (await contents.executeJavaScript(condition)) return;
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     throw Error('Timed out waiting for ' + condition);
@@ -194,8 +198,8 @@ async function smoke() {
     const special: Record<string, number> = { Escape: 27, Enter: 13, ArrowUp: 38, ArrowDown: 40 };
     for (const type of ['keyDown', 'keyUp']) {
       await wc.debugger.sendCommand('Input.dispatchKeyEvent', {
-        type, modifiers, key: text, code: special[text] ? text : 'Key' + text.toUpperCase(),
-        windowsVirtualKeyCode: special[text] ?? text.toUpperCase().charCodeAt(0),
+        type, modifiers, key: text, code: text === ',' ? 'Comma' : special[text] ? text : 'Key' + text.toUpperCase(),
+        windowsVirtualKeyCode: text === ',' ? 188 : special[text] ?? text.toUpperCase().charCodeAt(0),
         text: type === 'keyDown' && !modifiers && !special[text] ? text : '',
       });
     }
@@ -303,12 +307,29 @@ async function smoke() {
   const active = 'document.activeElement';
   const options = 'document.querySelectorAll("[role=option]")';
   const inPalette = active + '.matches("[role=combobox]")';
+  const inSettings = active + '.closest("[data-hudson-settings]") !== null';
   const editor = active + '.id === "notes"';
   const query = async (text: string) => {
     await wc.debugger.sendCommand('Input.insertText', { text });
     await settle();
   };
+  const click = async (target: string) => {
+    const { x, y, width, height } = await js(target + '.getBoundingClientRect().toJSON()');
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
+        type, x: x + width / 2, y: y + height / 2, button: 'left', clickCount: 1,
+      });
+    }
+    await settle();
+  };
   stage = 'TabShell legacy palette shortcut and nested tab switcher';
+  let hostActions = 0;
+  const installMenu = () => installHudsonMenu({
+    bridge, tabCommands: TAB_SHELL_MENU_COMMANDS,
+    menus: [{ label: 'Tools', submenu: [{ label: 'Host action', accelerator: 'Cmd+Shift+B', click: () => { hostActions++; } }] }],
+    onQuitCompletely: () => fail('Unexpected quit'),
+  });
+  installMenu();
   await load('commands');
   await js('document.querySelector("#notes").focus()');
   await query('opening line');
@@ -323,12 +344,16 @@ async function smoke() {
   await waitFor(editor);
   assert.deepEqual(await js('[document.activeElement.selectionStart, document.activeElement.selectionEnd]'), [2, 6]);
 
-  const menu = installHudsonMenu({ bridge, tabCommands: TAB_SHELL_MENU_COMMANDS });
-  const invoke = async (accelerator: string) => {
-    const item = menu.items.find(i => i.label === 'Tabs')?.submenu?.items.find(i => i.accelerator === accelerator);
+  const nativeItem = (accelerator: string) => Menu.getApplicationMenu()?.items
+    .flatMap(i => i.submenu?.items ?? []).find(i => i.accelerator === accelerator);
+  const trigger = (accelerator: string, target = win) => {
+    const item = nativeItem(accelerator);
     assert(item, 'Missing menu command ' + accelerator);
-    item.click(item, win, { triggeredByAccelerator: true });
-    await waitFor(inPalette);
+    item.click(item, target, { triggeredByAccelerator: true });
+  };
+  const invoke = async (accelerator: string) => {
+    trigger(accelerator);
+    await waitFor(accelerator === 'Cmd+,' ? inSettings : inPalette);
     await settle();
   };
   stage = 'native menu palette and wrapped selection';
@@ -364,13 +389,20 @@ async function smoke() {
   };
   await checkAddressEdit();
 
+  stage = 'settings suspends the address edit and blocks browser commands';
+  await invoke('Cmd+,');
+  bridge.send('browser.find', undefined, wc);
+  trigger('CmdOrCtrl+W');
+  await settle();
+  assert.equal(await js('tabs.current.tabs.length'), 3);
+  assert.equal(await js(inSettings), true);
+  assert.equal(await js('document.querySelector("[role=search]") === null'), true);
+  await key('Escape');
+  await waitFor(active + '.getAttribute("aria-label") === "Address"');
+  await checkAddressEdit();
+
   stage = 'clicking the toolbar palette keeps the in-progress address and selection';
-  const { x, y, width, height } = await js(`document.querySelector('button[aria-label^="Command palette"]').getBoundingClientRect().toJSON()`);
-  for (const type of ['mousePressed', 'mouseReleased']) {
-    await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
-      type, x: x + width / 2, y: y + height / 2, button: 'left', clickCount: 1,
-    });
-  }
+  await click(`document.querySelector('button[aria-label^="Command palette"]')`);
   await waitFor(inPalette);
   await key('Escape');
   assert.equal(await js(active + '.getAttribute("aria-label")'), 'Address');
@@ -414,9 +446,117 @@ async function smoke() {
   await waitFor(active + ' === ' + guest);
   assert.equal(await js(guest + '.executeJavaScript("document.activeElement.id")'), 'entry');
 
+  stage = 'settings from a browser guest, live appearance and named theme';
+  const second = hiddenWindow();
+  await second.loadFile(join(work, 'index.html'), { search: 'commands' });
+  await waitFor('window.tabs?.current?.tabs.length === 3', second.webContents);
+  trigger('Cmd+,', second);
+  await waitFor(inSettings, second.webContents);
+  assert.equal(await js(active + ' === ' + guest), true);
+  await invoke('Cmd+,');
+  const field = (label: string) => `document.querySelector('[data-hudson-settings] [aria-label="${label}"]')`;
+  const action = (label: string) => `Array.from(document.querySelectorAll('[data-hudson-settings] button')).find(b => b.textContent.trim() === '${label}')`;
+  const select = async (label: string, value: string) => {
+    await js(`${field(label)}.value = '${value}'; ${field(label)}.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await settle();
+  };
+  const appearance = async (label: string) => {
+    await click(field(label));
+    await waitFor(field(label) + '.getAttribute("aria-pressed") === "true"');
+    await settle();
+  };
+  const mode = 'document.documentElement.dataset.hudsonTheme';
+  const template = 'document.documentElement.dataset.hudsonTemplate';
+  const color = 'getComputedStyle(' + dialogSelector + ').backgroundColor';
+  await appearance('Light');
+  assert.equal(await js(mode), 'light');
+  const light = await js(color);
+  await appearance('Dark');
+  assert.equal(await js(mode), 'dark');
+  const dark = await js(color);
+  assert.notEqual(light, dark);
+  await select('Theme', 'editorial');
+  assert.equal(await js(template), 'editorial');
+  assert.notEqual(await js(color), dark);
+  await appearance('System');
+  for (const value of ['dark', 'light']) {
+    await wc.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
+    await waitFor(mode + ' === "' + value + '"');
+  }
+  await appearance('Dark');
+
+  stage = 'reject duplicate keys and a conflicting host menu accelerator';
+  const editKey = async (label: string, value: string) => {
+    await js(field(label + ' key') + '.focus()');
+    await query(value);
+  };
+  await select('Search tabs modifiers', 'Mod+Shift+');
+  await waitFor('document.querySelector("[data-hudson-settings] [role=alert]") !== null');
+  assert.equal(await js(action('Apply shortcuts') + '.getAttribute("aria-disabled")'), 'true');
+  await editKey('Command palette', 'b');
+  await editKey('Search tabs', 'l');
+  await click(action('Apply shortcuts'));
+  await waitFor('document.querySelector("[data-hudson-settings] [role=alert]")?.textContent.includes("application menu")');
+  assert(nativeItem('Cmd+P') && nativeItem('Cmd+Shift+P'));
+  assert.equal(await js('localStorage.getItem("hudson.workspaceShortcuts.v1")'), null);
+  stage = 'apply both shortcuts and keep host menu actions';
+  await editKey('Command palette', 'k');
+  await click(action('Apply shortcuts'));
+  await waitFor('JSON.parse(localStorage.getItem("hudson.workspaceShortcuts.v1"))?.["tabs.switch"] === "Mod+Shift+L"');
+  assert(!nativeItem('Cmd+P') && !nativeItem('Cmd+Shift+P'));
+  assert(nativeItem('Cmd+Shift+L') && nativeItem('Cmd+Shift+K'));
+  assert.equal(await js(inSettings), true);
+  trigger('Cmd+Shift+B');
+  assert.equal(hostActions, 1);
+  assert.equal(nativeItem('CmdOrCtrl+Alt+Q')?.label, 'Quit Completely');
+  stage = 'second window reflects live appearance, template and both shortcuts';
+  await waitFor(field('Search tabs key') + '.value === "L"', second.webContents);
+  assert.equal(await second.webContents.executeJavaScript(field('Command palette key') + '.value'), 'K');
+  assert.equal(await second.webContents.executeJavaScript(mode), 'dark');
+  assert.equal(await second.webContents.executeJavaScript(template), 'editorial');
+  await key('Escape');
+  await waitFor(active + ' === ' + guest);
+  stage = 'rebound command palette opens Settings and returns to the guest';
+  await invoke('Cmd+Shift+K');
+  assert.equal(await js(dialogSelector + '.getAttribute("aria-label")'), 'Command palette');
+  await query('settings');
+  await key('Enter');
+  await waitFor(inSettings);
+  await key('Escape');
+  await waitFor(active + ' === ' + guest);
+
+  stage = 'recreate a default menu and reload the renderer with persisted theme and bindings';
+  installMenu();
+  assert(nativeItem('Cmd+P') && nativeItem('Cmd+Shift+P'));
+  await load('commands');
+  assert.equal(await js(mode), 'dark');
+  assert.equal(await js(template), 'editorial');
+  await js('document.querySelector("#notes").focus()');
+  await invoke('Cmd+Shift+L');
+  assert.equal(await js(dialogSelector + '.getAttribute("aria-label")'), 'Search tabs');
+  await key('Escape');
+  await waitFor(editor);
+  await invoke('Cmd+,');
+  assert.equal(await js(field('Command palette key') + '.value'), 'K');
+  assert.equal(await js(field('Search tabs key') + '.value'), 'L');
+  await click(action('Reset shortcuts'));
+  await waitFor(field('Search tabs key') + '.value === "P"');
+  await waitFor(field('Search tabs key') + '.value === "P"', second.webContents);
+  second.destroy();
+  assert(!nativeItem('Cmd+Shift+K') && !nativeItem('Cmd+Shift+L'));
+  assert(nativeItem('Cmd+P') && nativeItem('Cmd+Shift+P'));
+  assert.equal(await js(template), 'editorial');
+  assert.equal(await js(mode), 'dark');
+  await key('Escape');
+  await waitFor(editor);
+
   stage = 'page keyboard shortcuts without a native bridge';
   await load('page');
   await js('document.querySelector("#notes").focus()');
+  await key(',', meta);
+  await waitFor(inSettings);
+  await key('Escape');
+  await waitFor(editor);
   await key('P', shift | meta);
   await waitFor(dialogSelector + '?.getAttribute("aria-label") === "Command palette"');
   await key('Escape');
@@ -428,7 +568,7 @@ async function smoke() {
   assert.deepEqual(logs, []);
   browser.dispose();
   bridge.dispose();
-  finish('PASS Electron ' + process.versions.electron + ' workspace reload, splits, draft, address, terminal, recovery, command routing, tab search and focus');
+  finish('PASS Electron ' + process.versions.electron + ' workspace reload, splits, draft, address, terminal, recovery, command routing, tab search, live themes, shortcut conflicts, sync across windows, persistence/reset and focus');
 }
 
 if (process.versions.electron) void smoke();

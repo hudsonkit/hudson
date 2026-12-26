@@ -199,7 +199,7 @@ export function TabAreaView({
     if (!bridge) return;
     return bridge.subscribe((command, args) => {
       if (command === 'app.quit' || command === 'app.will-quit') flush();
-      else if (command === 'palette.toggle' || command === 'tabs.switch') runCommand(command, args);
+      else if (command === 'palette.toggle' || command === 'tabs.switch' || command === 'settings.open') runCommand(command, args);
       else if (command.startsWith('tabs.') && paletteFocus !== 'open') runCommand(command, args);
     });
   }, [flush, platform.commands, runCommand, paletteFocus]);

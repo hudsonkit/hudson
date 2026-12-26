@@ -140,6 +140,7 @@ type LoadError = { code: number; description: string; url: string };
 const CRASH_WINDOW_MS = 30_000;
 const CRASH_DELAYS = [250, 500, 1000];
 const ERR_ABORTED = -3;
+const SHELL_DIALOG = '[data-hudson-command-palette], [data-hudson-settings]';
 const MAX_CONSOLE_ENTRIES = 60;
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const VIEWPORT_WIDTHS: Record<BrowserViewportPreset, number | null> = {
@@ -328,8 +329,8 @@ function BrowserViewReady(props: BrowserViewProps & { pendingFocus: RefObject<bo
   const [current, setCurrent] = useState(url);
   const [pageTitle, setPageTitle] = useState('');
   const [address, setAddress] = useState<string | null>(null);
-  // The field normally discards an unsubmitted address on blur. A command
-  // palette temporarily borrows focus, so keep a private, one-use edit here.
+  // The field normally discards an unsubmitted address on blur. A shell
+  // dialog temporarily borrows focus, so keep a private, one-use edit here.
   const suspendedEdit = useRef<{
     value: string;
     start: number;
@@ -387,8 +388,8 @@ function BrowserViewReady(props: BrowserViewProps & { pendingFocus: RefObject<bo
     void view.loadURL(url).catch(() => {});
   }, [url]);
 
-  // Wire the guest's events. Runs again on each remount (generation).
-  useEffect(() => {
+  // Bind during commit on every remount. A fast guest can emit dom-ready before passive effects run.
+  useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     const sync = () => setHistory({ back: view.canGoBack(), forward: view.canGoForward() });
@@ -639,7 +640,7 @@ function BrowserViewReady(props: BrowserViewProps & { pendingFocus: RefObject<bo
   useEffect(() => {
     if (!tab.active || !tab.visible || !platform.commands) return;
     return platform.commands.subscribe((command) => {
-      if (!command.startsWith('browser.') || document.querySelector('[data-hudson-command-palette]')) return;
+      if (!command.startsWith('browser.') || document.querySelector(SHELL_DIALOG)) return;
       switch (command) {
         case 'browser.devtools':
           toggleDevTools();
@@ -859,7 +860,7 @@ function BrowserViewReady(props: BrowserViewProps & { pendingFocus: RefObject<bo
               }}
               onBlur={(e) => {
                 const input = e.currentTarget;
-                suspendedEdit.current = e.relatedTarget instanceof Element && e.relatedTarget.closest('[data-hudson-command-palette]')
+                suspendedEdit.current = e.relatedTarget instanceof Element && e.relatedTarget.closest(SHELL_DIALOG)
                   ? {
                       value: input.value,
                       start: input.selectionStart ?? 0,

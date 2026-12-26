@@ -116,6 +116,8 @@ export interface TabsControllerOptions {
   onSwitch?: () => void;
   /** Toggles the host's command palette, when available. */
   onTogglePalette?: () => void;
+  /** Opens the shell's Settings dialog, when available. */
+  onOpenSettings?: () => void;
   /** Injected for tests. */
   newGroupId?: NewId;
   newInstanceId?: (appId: string) => string;
@@ -255,6 +257,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     initialTabs,
     onSwitch,
     onTogglePalette,
+    onOpenSettings,
   } = options;
   const workspaceId = options.storeKey?.workspaceId ?? 'default';
   const windowId = options.storeKey?.windowId ?? 'main';
@@ -287,11 +290,11 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   // stateRef is also advanced inside `update`, so callbacks in the same tick see the newest state.
   const stateRef = useRef(state);
   const appsRef = useRef(apps);
-  const optsRef = useRef({ initialTabs, onSwitch, onTogglePalette, pendingClose, newGroupId, newInstanceId, selectTarget, cycleScope });
+  const optsRef = useRef({ initialTabs, onSwitch, onTogglePalette, onOpenSettings, pendingClose, newGroupId, newInstanceId, selectTarget, cycleScope });
   useIsomorphicLayoutEffect(() => {
     stateRef.current = state;
     appsRef.current = apps;
-    optsRef.current = { initialTabs, onSwitch, onTogglePalette, pendingClose, newGroupId, newInstanceId, selectTarget, cycleScope };
+    optsRef.current = { initialTabs, onSwitch, onTogglePalette, onOpenSettings, pendingClose, newGroupId, newInstanceId, selectTarget, cycleScope };
   });
 
   const holdsRef = useRef(new Map<string, Map<symbol, string>>());
@@ -529,6 +532,10 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       const { cycleScope: scope, selectTarget: target } = optsRef.current;
       if (optsRef.current.pendingClose) return false;
       switch (command) {
+        case 'settings.open':
+          if (!optsRef.current.onOpenSettings) return false;
+          optsRef.current.onOpenSettings();
+          return true;
         case 'palette.toggle':
           if (!optsRef.current.onTogglePalette) return false;
           optsRef.current.onTogglePalette();

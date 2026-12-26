@@ -47,6 +47,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// Keep unrelated preferences from the same record. A partial JSON write
+// should not prevent all future theme changes from being saved.
+function readThemeRecord(storageKey: string): Record<string, unknown> {
+  const raw = window.localStorage.getItem(storageKey);
+  if (!raw) return {};
+  try {
+    const record: unknown = JSON.parse(raw);
+    return isPlainObject(record) ? record : {};
+  } catch {
+    return {};
+  }
+}
+
 // URL query params (?theme=...&template=...) are a per-request override used
 // by embedded iframes (e.g. /preview on the landing page) that need a
 // predictable paint regardless of the visitor's stored or system preference.
@@ -67,7 +80,7 @@ function readUrlOverride(): StoredThemeState {
   }
 }
 
-function hasUrlOverride(): boolean {
+export function hasThemeUrlOverride(): boolean {
   const o = readUrlOverride();
   return Boolean(o.theme || o.template);
 }
@@ -84,10 +97,12 @@ function readStoredThemeState(
   const override = readUrlOverride();
 
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(storageKey) || '{}') as StoredThemeState;
+    const parsed = readThemeRecord(storageKey);
+    const { theme, template } = parsed;
+    const validTheme = theme === 'light' || theme === 'dark' || theme === 'system';
     return {
-      theme: override.theme ?? parsed.theme ?? defaultTheme,
-      template: override.template ?? parsed.template ?? defaultTemplate,
+      theme: override.theme ?? (validTheme ? theme : defaultTheme),
+      template: override.template ?? (typeof template === 'string' && template ? template : defaultTemplate),
     };
   } catch {
     return {
@@ -134,12 +149,9 @@ function writeStoredThemeState(storageKey: string, theme: HudsonTheme, template:
   // Skip persistence when a URL override is driving the theme — e.g. the
   // landing page's preview iframe loads /preview?theme=dark, and we don't
   // want that to clobber the visitor's real preference.
-  if (hasUrlOverride()) return;
+  if (hasThemeUrlOverride()) return;
   try {
-    const existing = JSON.parse(window.localStorage.getItem(storageKey) || '{}') as unknown;
-    const next = isPlainObject(existing)
-      ? { ...existing, theme, template }
-      : { theme, template };
+    const next = { ...readThemeRecord(storageKey), theme, template };
     window.localStorage.setItem(storageKey, JSON.stringify(next));
   } catch {
     // Ignore storage write failures in private mode or locked-down environments.

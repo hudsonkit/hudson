@@ -386,12 +386,12 @@ describe('browserTabApp', () => {
     expect(screen.getByRole('search').closest('[data-tab-panel]')).toBe(second.closest('[data-tab-panel]'));
   });
 
-  it('resumes an address edit on palette dismissal and discards it on ordinary blur', async () => {
+  it.each(['command-palette', 'settings'])('resumes an address edit on %s dismissal and discards it on ordinary blur', async (dialog) => {
     withWebviewTag();
     renderWith(
       { ...WEB_ADAPTER, channels: hostChannels(['hudson.browser', 'hudson.guests']) },
       <>
-        <input aria-label="Command" data-hudson-command-palette="" />
+        <input aria-label="Command" {...{ ['data-hudson-' + dialog]: '' }} />
         <input aria-label="Elsewhere" />
         <BrowserView url="https://example.com/" partition="persist:hudson-browser" />
       </>,
