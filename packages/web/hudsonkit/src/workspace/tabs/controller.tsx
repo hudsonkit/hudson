@@ -27,6 +27,7 @@ import type {
   OpenTabRequest,
   TabCycleScope,
   TabDock,
+  TabLayoutSnapshot,
   TabSelectTarget,
   TabStatus,
   TabStore,
@@ -40,9 +41,11 @@ import {
   addTab,
   allGroups,
   cycleTab,
+  dockOf,
   equaliseSplit,
   findGroup,
   focusGroup,
+  lastMainFocus,
   locateTab,
   moveTab,
   removeTab,
@@ -87,6 +90,7 @@ export interface TabsApi {
   /** Reopen the most recently closed tab. */
   reopen(): void;
   focus(instanceId: string): void;
+  /** Move an open tab. A group index is counted after removing the source tab. */
   move(instanceId: string, to: OpenTabPlacement): void;
   /** The open tab for this app and reuse key, if any. */
   find(appId: string, reuseKey: string): TabSummary | undefined;
@@ -143,8 +147,40 @@ interface ControllerState {
   meta: ReadonlyMap<string, TabMeta>;
 }
 
+interface TabMoveOrigin {
+  scope?: object;
+  group: string;
+  /** The tab to insert before. Null means the end of the target strip. */
+  before?: string | null;
+}
+
+const TAB_MOVE_COMMANDS = [
+  { id: 'tabs.move-left', label: 'Move Tab Left', step: -1 },
+  { id: 'tabs.move-right', label: 'Move Tab Right', step: 1 },
+  { id: 'tabs.move-to-main', label: 'Move Tab to Main Area' },
+  { id: 'tabs.move-to-right-dock', label: 'Move Tab to Right Dock', dock: 'right' },
+  { id: 'tabs.move-to-bottom-dock', label: 'Move Tab to Bottom Dock', dock: 'bottom' },
+] as const;
+
+function commandMovePlacement(
+  command: typeof TAB_MOVE_COMMANDS[number],
+  source: ReturnType<typeof locateTab>,
+  layout: TabLayoutSnapshot,
+): OpenTabPlacement | undefined {
+  if (!source) return;
+  if ('dock' in command) return source.dock === command.dock ? undefined : { dock: command.dock };
+  if (command.id === 'tabs.move-to-main') {
+    const group = source.dock && lastMainFocus(layout);
+    return group ? { group } : undefined;
+  }
+  const index = source.index + command.step;
+  if (index >= 0 && index < source.group.tabs.length) return { group: source.group.id, index };
+}
+
 export interface TabsController {
   ready: boolean;
+  /** Internal identity of the current store and window load. */
+  dragScope?: object;
   /** A saved workspace was loaded for the current store and key. */
   restored: boolean;
   /** Changes whenever a work or awake hold is added or released. */
@@ -159,7 +195,7 @@ export interface TabsController {
   cancelClose(): void;
   /** Internal operations used by TabArea. */
   ops: {
-    moveTo(instanceId: string, placement: LayoutPlacement): void;
+    moveTo(instanceId: string, placement: LayoutPlacement, origin?: TabMoveOrigin): void;
     focusGroup(groupId: string): void;
     setSizes(splitId: string, sizes: number[]): void;
     equalise(splitId: string): void;
@@ -480,20 +516,52 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   );
 
   const moveToLayout = useCallback(
-    (instanceId: string, placement: LayoutPlacement) =>
-      updateWs((ws) => ({ ...ws, layout: moveTab(ws.layout, instanceId, placement, optsRef.current.newGroupId) })),
+    (instanceId: string, placement: LayoutPlacement, origin?: TabMoveOrigin) =>
+      updateWs((ws) => {
+        if (origin && (optsRef.current.pendingClose || sourceRef.current !== origin.scope)) return ws;
+        const loc = locateTab(ws.layout, instanceId);
+        if (!loc || (origin && loc.group.id !== origin.group)) return ws;
+        if (origin && loc.dock && !ws.layout.docks[loc.dock]?.visible) return ws;
+        let target = placement;
+        if (origin && target.kind !== 'dock') {
+          const dock = dockOf(ws.layout, target.group);
+          if (dock && !ws.layout.docks[dock]?.visible) return ws;
+        }
+        if (target.kind === 'group' && origin?.before !== undefined) {
+          const group = findGroup(ws.layout, target.group);
+          if (!group) return ws;
+          const remaining = group.tabs.filter(id => id !== instanceId);
+          const index = origin.before === null ? remaining.length : remaining.indexOf(origin.before);
+          if (index === -1) return ws;
+          target = { ...target, index };
+        }
+        const layout = moveTab(ws.layout, instanceId, target, optsRef.current.newGroupId);
+        return layout === ws.layout ? ws : { ...ws, layout };
+      }),
     [updateWs],
   );
 
   const move = useCallback(
     (instanceId: string, to: OpenTabPlacement) =>
       updateWs((ws) => {
-        if (!locateTab(ws.layout, instanceId)) return ws;
+        const source = locateTab(ws.layout, instanceId);
+        if (!source) return ws;
+        const beside = typeof to === 'object' && 'beside' in to;
+        if (beside) {
+          const peer = locateTab(ws.layout, to.beside);
+          if (!peer || to.beside === instanceId || (to.split && peer.dock)) return ws;
+        } else if (typeof to === 'object' && 'group' in to && !findGroup(ws.layout, to.group)) {
+          return ws;
+        }
         const instance = ws.instances.find((i) => i.instanceId === instanceId);
         const size = instance ? appsRef.current.get(instance.appId)?.tab?.defaultSize : undefined;
-        // A tab can't be placed relative to itself; place it relative to the focused tab instead.
         const placement = resolvePlacement(to, { layout: ws.layout, size, requester: instanceId });
-        return { ...ws, layout: moveTab(ws.layout, instanceId, placement, optsRef.current.newGroupId) };
+        if (beside && placement.kind === 'group' && placement.group === source.group.id &&
+            placement.index !== undefined && source.index < placement.index) {
+          placement.index -= 1;
+        }
+        const layout = moveTab(ws.layout, instanceId, placement, optsRef.current.newGroupId);
+        return layout === ws.layout ? ws : { ...ws, layout };
       }),
     [updateWs],
   );
@@ -553,6 +621,14 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       const current = focusedTabId();
       const { cycleScope: scope, selectTarget: target } = optsRef.current;
       if (optsRef.current.pendingClose) return false;
+      const movement = TAB_MOVE_COMMANDS.find(({ id }) => id === command);
+      if (movement) {
+        if (!current) return false;
+        const placement = commandMovePlacement(movement, locateTab(layout, current), layout);
+        if (!placement) return false;
+        move(current, placement);
+        return true;
+      }
       switch (command) {
         case 'settings.open':
           if (!optsRef.current.onOpenSettings) return false;
@@ -625,13 +701,16 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
 
   const commands = useMemo<CommandOption[]>(() => {
     const layout = state.ws.layout;
-    const hasTab = !!(findGroup(layout, layout.focusedGroup)?.active);
+    const current = findGroup(layout, layout.focusedGroup)?.active;
+    const source = current ? locateTab(layout, current) : undefined;
+    const hasTab = !!source;
     const entries: Array<[id: string, label: string, enabled: boolean]> = [
       ['tabs.switch', 'Switch Tab…', !!onSwitch && tabs.length > 0],
       ['tabs.close', 'Close Tab', hasTab],
       ['tabs.reopen', 'Reopen Closed Tab', state.ws.recentlyClosed.length > 0],
       ['tabs.next', 'Next Tab', tabs.length > 1],
       ['tabs.previous', 'Previous Tab', tabs.length > 1],
+      ...TAB_MOVE_COMMANDS.map<[string, string, boolean]>(command => [command.id, command.label, !!commandMovePlacement(command, source, layout)]),
       ['tabs.split-right', 'Move Tab to Split Right', hasTab],
       ['tabs.split-below', 'Move Tab to Split Below', hasTab],
       ['tabs.dock.right', layout.docks.right?.visible ? 'Hide Right Dock' : 'Show Right Dock', !!layout.docks.right],
@@ -825,7 +904,10 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   }, [closeNow, pendingClose]);
   const cancelClose = useCallback(() => setPendingClose(null), []);
 
-  return { ready, restored, state, apps, api, commands, panels, pendingClose, confirmClose, cancelClose, ops, tab, holdsVersion };
+  return {
+    ready, dragScope: source, restored, state, apps, api, commands, panels,
+    pendingClose, confirmClose, cancelClose, ops, tab, holdsVersion,
+  };
 }
 
 // --- contexts ------------------------------------------------------------------

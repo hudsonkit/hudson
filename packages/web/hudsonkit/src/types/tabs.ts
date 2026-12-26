@@ -73,7 +73,11 @@ export type OpenTabPlacement =
   | 'right'
   | 'below'
   | { dock: TabDock }
-  | { group: string }
+  | {
+      group: string;
+      /** Zero-based insertion slot. For moves, counted after removing the source tab. */
+      index?: number;
+    }
   | { beside: string; split?: 'right' | 'below' };
 
 export interface OpenTabRequest {

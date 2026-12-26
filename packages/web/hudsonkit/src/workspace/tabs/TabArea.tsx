@@ -27,6 +27,7 @@ import {
 import type { CommandOption } from '../../components/overlays/CommandPalette';
 import { InstanceProvider } from '../../context/InstanceContext';
 import { useCommandShortcuts } from '../../hooks/useCommandShortcuts';
+import { createHudsonId } from '../../lib/id';
 import { usePlatform } from '../../platform/PlatformContext';
 import { activityKey, type ActivitySnapshot, type PlatformActivityBridge } from '../../types/activity';
 import type { HudsonApp } from '../../types/app';
@@ -34,7 +35,7 @@ import type { TabDock, TabGroupNode, TabLayoutNode, TabSplitNode } from '../../t
 import { AppSlotErrorBoundary } from '../shell/AppSlotErrorBoundary';
 import { AppProviderStack } from '../shared/appHost';
 import { useActivities } from './activities';
-import { TAB_DRAG_MIME, TabAreaUiContext, hasTabDrag, useTabAreaUi, type TabAreaUi } from './areaContext';
+import { TabAreaUiContext, useTabAreaUi, type DropCue, type TabAreaUi } from './areaContext';
 import {
   TabInstanceProvider,
   TabsControllerProvider,
@@ -129,7 +130,6 @@ export function TabAreaView({
 }: TabAreaViewProps) {
   const platform = usePlatform();
   const rootRef = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState<string | null>(null);
   const measuredWidth = useElementWidth(rootRef, compactWidth === undefined);
   const width = compactWidth ?? measuredWidth;
   const compact = width > 0 && width < compactBelow;
@@ -139,17 +139,18 @@ export function TabAreaView({
 
   // --- group boxes -------------------------------------------------------------
   const bodies = useRef(new Map<string, HTMLElement>());
-  const [rects, setRects] = useState<ReadonlyMap<string, Rect>>(new Map());
+  const [rects, setRects] = useState<ReadonlyMap<string, GroupBounds>>(new Map());
   const measure = useCallback(() => {
     const root = rootRef.current;
     if (!root) return;
     const origin = root.getBoundingClientRect();
-    const next = new Map<string, Rect>();
+    const next = new Map<string, GroupBounds>();
     for (const [id, el] of bodies.current) {
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) continue;
       // Exact sub-pixel boxes: rounding can cover half of a 1px divider.
-      next.set(id, { left: r.left - origin.left, top: r.top - origin.top, width: r.width, height: r.height });
+      const rect = { left: r.left - origin.left, top: r.top - origin.top, width: r.width, height: r.height };
+      next.set(id, { rect, active: el.dataset.activeTab });
     }
     setRects((prev) => (sameRects(prev, next) ? prev : next));
   }, []);
@@ -183,6 +184,7 @@ export function TabAreaView({
   // misses, so re-measure after every commit. measure() bails out when
   // nothing moved, so this settles in one extra render at most.
   useLayoutEffect(() => measure());
+  const drag = useTabDrag(controller, rootRef, compact || paletteFocus === 'open' || !!controller.pendingClose, rects);
 
   // --- activities ----------------------------------------------------------------
   const activityFor = useCallback(
@@ -237,10 +239,7 @@ export function TabAreaView({
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [heldWork, platform.commands]);
 
-  const ui = useMemo<TabAreaUi>(
-    () => ({ controller, registerBody, dragging, setDragging, compact, activities, activityFor, emptyState }),
-    [activities, activityFor, compact, controller, dragging, emptyState, registerBody],
-  );
+  const ui: TabAreaUi = { controller, registerBody, ...drag, compact, activities, activityFor, emptyState };
 
   // In compact mode only the focused group is shown.
   const focusedGroupId = findGroup(layout, layout.focusedGroup) ? layout.focusedGroup : mainGroups(layout)[0]!.id;
@@ -394,7 +393,7 @@ export function TabAreaView({
           )}
 
           {controller.ready && <ContentLayer rects={rects} shownGroups={shownGroups} />}
-          {dragging && !compact && <DropLayer rects={rects} shownGroups={shownGroups} />}
+          {drag.dragging && <DropLayer key={drag.dragging} rects={rects} shownGroups={shownGroups} />}
           {controller.pendingClose && <CloseConfirm shellOverlay={shellCloseOverlay} />}
         </div>
       </TabAreaUiContext.Provider>
@@ -556,27 +555,29 @@ function GroupView({ group, stripActions }: { group: TabGroupNode; stripActions?
   return (
     <div data-tab-group={group.id} className="flex h-full w-full min-h-0 min-w-0 flex-col">
       <TabStrip group={group} focused={focused} actions={stripActions?.(group.id)} />
-      <GroupBody groupId={group.id} empty={group.tabs.length === 0} />
+      <GroupBody groupId={group.id} active={group.active} empty={group.tabs.length === 0} />
     </div>
   );
 }
 
 function CompactGroup({ groupId }: { groupId: string }) {
+  const { controller } = useTabAreaUi();
   return (
     <div data-tab-group={groupId} className="flex h-full w-full min-h-0 min-w-0 flex-col">
       <TabStrip group={null} focused />
-      <GroupBody groupId={groupId} empty={false} />
+      <GroupBody groupId={groupId} active={findGroup(controller.state.ws.layout, groupId)?.active ?? null} empty={false} />
     </div>
   );
 }
 
-function GroupBody({ groupId, empty }: { groupId: string; empty: boolean }) {
+function GroupBody({ groupId, active, empty }: { groupId: string; active: string | null; empty: boolean }) {
   const ui = useTabAreaUi();
   const { registerBody } = ui;
   const ref = useCallback((el: HTMLDivElement | null) => registerBody(groupId, el), [groupId, registerBody]);
   return (
     <div
       ref={ref}
+      data-active-tab={active ?? undefined}
       className="relative min-h-0 min-w-0 flex-1"
       onPointerDown={() => ui.controller.ops.focusGroup(groupId)}
     >
@@ -596,6 +597,11 @@ interface Rect {
   top: number;
   width: number;
   height: number;
+}
+
+interface GroupBounds {
+  rect: Rect;
+  active?: string;
 }
 
 function focusTabButton(root: HTMLElement, id: string) {
@@ -654,20 +660,24 @@ function focusPanel(root: HTMLElement, active: string, command: boolean, wait = 
   return stop;
 }
 
-function sameRects(a: ReadonlyMap<string, Rect>, b: ReadonlyMap<string, Rect>): boolean {
+function sameRects(a: ReadonlyMap<string, GroupBounds>, b: ReadonlyMap<string, GroupBounds>): boolean {
   if (a.size !== b.size) return false;
-  for (const [k, r] of b) {
-    const p = a.get(k);
+  for (const [k, { rect: r, active }] of b) {
+    const previous = a.get(k);
+    if (!previous || active !== previous.active) return false;
+    const p = previous.rect;
     const near = (x: number, y: number) => Math.abs(x - y) < 0.25;
-    if (!p || !near(p.left, r.left) || !near(p.top, r.top) || !near(p.width, r.width) || !near(p.height, r.height)) return false;
+    if (!near(p.left, r.left) || !near(p.top, r.top) || !near(p.width, r.width) || !near(p.height, r.height)) return false;
   }
   return true;
 }
 
-function ContentLayer({ rects, shownGroups }: { rects: ReadonlyMap<string, Rect>; shownGroups: ReadonlySet<string> }) {
+function ContentLayer({ rects, shownGroups }: { rects: ReadonlyMap<string, GroupBounds>; shownGroups: ReadonlySet<string> }) {
   const { controller } = useTabAreaUi();
   const { state, apps } = controller;
   const layout = state.ws.layout;
+  // Keep an already visible editor or guest displayed until a new destination measures.
+  const previous = new Map([...rects.values()].map(({ active, rect }) => [active, rect]));
   return (
     <div className="pointer-events-none absolute inset-0">
       {/* Stable order and keys: a tab's element never moves, so it never remounts. */}
@@ -676,7 +686,7 @@ function ContentLayer({ rects, shownGroups }: { rects: ReadonlyMap<string, Rect>
         const loc = locateTab(layout, instance.instanceId);
         if (!loc) return null;
         const groupShown = shownGroups.has(loc.group.id);
-        const rect = rects.get(loc.group.id);
+        const rect = rects.get(loc.group.id)?.rect ?? previous.get(instance.instanceId);
         const visible = groupShown && loc.group.active === instance.instanceId && !!rect;
         const app = apps.get(instance.appId);
         const tombstone = state.tombstones.get(instance.instanceId) ?? (app ? undefined : 'unknown-app');
@@ -764,22 +774,195 @@ function Tombstone({ title, reason, onClose }: { title: string; reason: string; 
 
 // --- drag and drop -------------------------------------------------------------------
 
-type DropZone = { edge: SplitEdge | 'center' };
+type TabDrag = {
+  instanceId: string;
+  origin: { group: string; scope?: object };
+  mime: string;
+  source: HTMLElement;
+  previousFocus: Element | null;
+  dispose(): void;
+};
+
+function useTabDrag(
+  controller: TabsController,
+  rootRef: React.RefObject<HTMLDivElement | null>,
+  blocked: boolean,
+  rects: ReadonlyMap<string, GroupBounds>,
+) {
+  const [displayed, setDisplayed] = useState<TabDrag | null>(null);
+  const [dropCue, setDropCue] = useState<{ mime: string; cue: DropCue } | null>(null);
+  const current = useRef<TabDrag | null>(null);
+  const handoff = useRef<{ tab: string; element: Element | null; editor: HTMLElement | null } | null>(null);
+  const { layout } = controller.state.ws;
+  const { dragScope, ready } = controller;
+  const valid = useCallback((drag: TabDrag) => {
+    if (blocked || !ready || drag.origin.scope !== dragScope) return false;
+    const loc = locateTab(layout, drag.instanceId);
+    return loc?.group.id === drag.origin.group && (!loc.dock || !!layout.docks[loc.dock]?.visible);
+  }, [blocked, dragScope, layout, ready]);
+
+  const clear = useCallback(() => {
+    const drag = current.current;
+    current.current = null;
+    drag?.dispose();
+  }, []);
+  const finish = () => {
+    clear();
+    setDisplayed(null);
+    setDropCue(null);
+  };
+  const cancel = () => {
+    const drag = current.current;
+    finish();
+    if (!drag) return;
+    const { source, previousFocus } = drag;
+    const doc = source.ownerDocument;
+    if (doc.activeElement !== doc.body && !source.contains(doc.activeElement)) return;
+    if (previousFocus instanceof HTMLElement && previousFocus.isConnected &&
+        !previousFocus.closest('[hidden], [inert], [aria-hidden="true"]')) {
+      previousFocus.focus({ preventScroll: true });
+    }
+  };
+  const shown = displayed && valid(displayed) ? displayed : null;
+  if (displayed && !shown) setDisplayed(null);
+  useLayoutEffect(() => {
+    const drag = current.current;
+    if (drag && (!valid(drag) || !drag.source.isConnected)) {
+      clear();
+      queueMicrotask(() => setDisplayed(latest => latest === drag ? null : latest));
+    }
+  }, [clear, valid]);
+  useLayoutEffect(() => clear, [clear]);
+
+  useLayoutEffect(() => {
+    const move = handoff.current;
+    const root = rootRef.current;
+    if (!move || !root) return;
+    if (!blocked && findGroup(layout, layout.focusedGroup)?.active === move.tab && !rects.has(layout.focusedGroup)) return;
+    handoff.current = null;
+    if (blocked || findGroup(layout, layout.focusedGroup)?.active !== move.tab) return;
+    const doc = root.ownerDocument;
+    const active = doc.activeElement;
+    if (active !== doc.body && active !== move.element) return;
+    if (move.editor?.isConnected && !move.editor.closest('[hidden], [inert], [aria-hidden="true"]')) {
+      if (active !== move.editor) move.editor.focus({ preventScroll: true });
+      if (doc.activeElement === move.editor) return;
+    }
+    focusTabButton(root, move.tab);
+  }, [blocked, layout, rects, rootRef]);
+
+  const matchingDrag = (event: DragEvent) => {
+    const drag = current.current;
+    if (!drag || !valid(drag) || !drag.source.isConnected || hasWorkspaceModal()) return null;
+    const area = (event.target as Element).closest('[data-tab-area]');
+    return area === rootRef.current && Array.from(event.dataTransfer.types).includes(drag.mime) ? drag : null;
+  };
+
+  return {
+    dragging: shown?.mime ?? null,
+    dropCue: shown && dropCue?.mime === shown.mime ? dropCue.cue : null,
+    showDropCue(cue: DropCue | null) {
+      const mime = current.current?.mime;
+      setDropCue(previous => {
+        if (!cue || !mime) return null;
+        if (previous?.mime === mime && sameDropCue(previous.cue, cue)) return previous;
+        return { mime, cue };
+      });
+    },
+    leaveDropCue(kind: DropCue['kind'], target: string) {
+      setDropCue(previous => previous?.cue.kind === kind && previous.cue.target === target ? null : previous);
+    },
+    startDrag(event: DragEvent<HTMLElement>, instanceId: string, groupId: string, previousFocus?: Element | null) {
+      const loc = locateTab(layout, instanceId);
+      if (!loc || loc.group.id !== groupId || blocked || !ready || hasWorkspaceModal()) {
+        event.preventDefault();
+        return;
+      }
+      clear();
+      const source = event.currentTarget;
+      const doc = source.ownerDocument;
+      const mime = `application/x-hudson-tab.${createHudsonId('', 32)}`;
+      event.dataTransfer.setData(mime, instanceId);
+      event.dataTransfer.effectAllowed = 'move';
+      event.stopPropagation();
+      const events = new AbortController();
+      const drag: TabDrag = {
+        instanceId,
+        origin: { group: groupId, scope: dragScope },
+        mime,
+        source,
+        previousFocus: previousFocus ?? doc.activeElement,
+        dispose() {
+          clearTimeout(timer);
+          unwatchClose();
+          events.abort();
+        },
+      };
+      current.current = drag;
+      // Mutating the source strip during native dragstart can cancel the browser drag.
+      const timer = setTimeout(() => {
+        if (current.current === drag) setDisplayed(drag);
+      }, 0);
+      const unwatchClose = controller.tab.onClose(instanceId, finish);
+      doc.defaultView?.addEventListener('blur', finish, { signal: events.signal });
+      doc.addEventListener('keydown', (key) => {
+        if (key.key === 'Escape') cancel();
+      }, { capture: true, signal: events.signal });
+    },
+    draggedTab(event: DragEvent) {
+      return matchingDrag(event);
+    },
+    dropTab(event: DragEvent, placement: LayoutPlacement | null, before?: string | null) {
+      const drag = matchingDrag(event);
+      if (!drag || event.dataTransfer.getData(drag.mime) !== drag.instanceId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!placement) {
+        cancel();
+        return;
+      }
+      finish();
+      const doc = drag.source.ownerDocument;
+      const element = doc.activeElement;
+      const ownsEditor = (target: Element | null): target is HTMLElement => {
+        const panel = target?.closest<HTMLElement>('[data-tab-panel]');
+        return target instanceof HTMLElement && panel?.dataset.tabPanel === drag.instanceId &&
+          panel.closest('[data-tab-area]') === rootRef.current;
+      };
+      if (element === doc.body || drag.source.contains(element) || ownsEditor(element)) {
+        const editor = ownsEditor(element) ? element : ownsEditor(drag.previousFocus) ? drag.previousFocus : null;
+        handoff.current = { tab: drag.instanceId, element, editor };
+      }
+      controller.ops.moveTo(drag.instanceId, placement, { ...drag.origin, before });
+    },
+    endDrag(event: DragEvent<HTMLElement>) {
+      const drag = current.current;
+      if (drag?.source === event.currentTarget) cancel();
+    },
+  };
+}
+
+function sameDropCue(a: DropCue, b: DropCue): boolean {
+  if (a.target !== b.target) return false;
+  if (a.kind === 'strip') return b.kind === 'strip' && a.before === b.before;
+  if (a.kind === 'group') return b.kind === 'group' && a.edge === b.edge;
+  return b.kind === 'dock';
+}
+
 const EDGE_SHARE = 0.25;
 const DOCK_TARGET_PX = 28;
 
-function zoneFor(e: DragEvent, el: HTMLElement, canSplit: boolean): DropZone {
-  if (!canSplit) return { edge: 'center' };
-  const r = el.getBoundingClientRect();
+function dropEdge(e: DragEvent<HTMLElement>): SplitEdge | 'center' {
+  const r = e.currentTarget.getBoundingClientRect();
   const x = (e.clientX - r.left) / r.width;
   const y = (e.clientY - r.top) / r.height;
   const d = { left: x, right: 1 - x, top: y, bottom: 1 - y };
   const [edge, dist] = (Object.entries(d) as Array<[SplitEdge, number]>).sort((a, b) => a[1] - b[1])[0]!;
-  return dist < EDGE_SHARE ? { edge } : { edge: 'center' };
+  return dist < EDGE_SHARE ? edge : 'center';
 }
 
-function previewStyle(zone: DropZone): React.CSSProperties {
-  switch (zone.edge) {
+function previewStyle(edge: SplitEdge | 'center'): React.CSSProperties {
+  switch (edge) {
     case 'left':
       return { left: 0, top: 0, bottom: 0, width: '50%' };
     case 'right':
@@ -793,81 +976,85 @@ function previewStyle(zone: DropZone): React.CSSProperties {
   }
 }
 
-function DropLayer({ rects, shownGroups }: { rects: ReadonlyMap<string, Rect>; shownGroups: ReadonlySet<string> }) {
+function DropLayer({ rects, shownGroups }: { rects: ReadonlyMap<string, GroupBounds>; shownGroups: ReadonlySet<string> }) {
   const ui = useTabAreaUi();
   const layout = ui.controller.state.ws.layout;
-  const [hover, setHover] = useState<{ target: string; zone: DropZone } | null>(null);
-
-  const drop = (e: DragEvent, placement: LayoutPlacement | null) => {
-    e.preventDefault();
-    const id = e.dataTransfer.getData(TAB_DRAG_MIME) || ui.dragging;
-    setHover(null);
-    ui.setDragging(null);
-    if (id && placement) ui.controller.ops.moveTo(id, placement);
-  };
-
+  const cue = ui.dropCue;
   const groups = [...shownGroups].filter((id) => rects.has(id));
-  const docksMissing = (['right', 'bottom'] as TabDock[]).filter((d) => !layout.docks[d]?.visible);
+  const docksMissing = (['right', 'bottom'] as const).filter((d) => !layout.docks[d]?.visible);
 
   return (
-    <div className="absolute inset-0 z-20" onDragLeave={(e) => {
-      if (e.currentTarget === e.target) setHover(null);
-    }}>
+    <div className="pointer-events-none absolute inset-0 z-20" aria-hidden="true">
       {groups.map((groupId) => {
-        const rect = rects.get(groupId)!;
+        const { rect } = rects.get(groupId)!;
         const isDock = !!dockOf(layout, groupId);
-        const zone = hover?.target === groupId ? hover.zone : null;
+        const zone = cue?.kind === 'group' && cue.target === groupId ? cue : null;
+        const placementAt = (e: DragEvent<HTMLElement>, instanceId: string): LayoutPlacement | null => {
+          const edge = isDock ? 'center' : dropEdge(e);
+          const source = locateTab(layout, instanceId)?.group;
+          if (source?.id === groupId && (edge === 'center' || source.tabs.length === 1)) return null;
+          if (edge === 'center') return { kind: 'group', group: groupId };
+          return { kind: 'split', group: groupId, edge };
+        };
         return (
           <div
             key={groupId}
-            className="absolute"
+            data-tab-drop-group={groupId}
+            className="pointer-events-auto absolute"
             style={rect}
             onDragOver={(e) => {
-              if (!hasTabDrag(e)) return;
+              const id = ui.draggedTab(e)?.instanceId;
+              if (!id) return;
+              const placement = placementAt(e, id);
+              if (!placement) {
+                ui.showDropCue(null);
+                return;
+              }
               e.preventDefault();
               e.dataTransfer.dropEffect = 'move';
-              const next = zoneFor(e, e.currentTarget, !isDock);
-              if (hover?.target !== groupId || hover.zone.edge !== next.edge) setHover({ target: groupId, zone: next });
+              ui.showDropCue({ kind: 'group', target: groupId, edge: placement.kind === 'split' ? placement.edge : 'center' });
             }}
+            onDragLeave={() => ui.leaveDropCue('group', groupId)}
             onDrop={(e) => {
-              const z = zoneFor(e, e.currentTarget, !isDock);
-              const id = e.dataTransfer.getData(TAB_DRAG_MIME) || ui.dragging;
-              const sameGroup = id ? locateTab(layout, id)?.group.id === groupId : false;
-              if (z.edge === 'center') drop(e, sameGroup ? null : { kind: 'group', group: groupId });
-              else drop(e, { kind: 'split', group: groupId, edge: z.edge });
+              const id = ui.draggedTab(e)?.instanceId;
+              if (id) ui.dropTab(e, placementAt(e, id));
             }}
           >
             {zone && (
               <div
-                aria-hidden
+                data-tab-drop-preview={zone.edge}
                 className="pointer-events-none absolute rounded-sm border border-accent/60 bg-accent/10 transition-all duration-100"
-                style={previewStyle(zone)}
+                style={previewStyle(zone.edge)}
               />
             )}
           </div>
         );
       })}
       {docksMissing.map((dock) => {
-        const active = hover?.target === `dock:${dock}`;
+        const active = cue?.kind === 'dock' && cue.target === dock;
         const style: React.CSSProperties =
           dock === 'right'
-            ? { right: 0, top: 0, bottom: 0, width: DOCK_TARGET_PX }
-            : { left: 0, right: 0, bottom: 0, height: DOCK_TARGET_PX };
+            ? { right: 0, top: '2rem', bottom: docksMissing.includes('bottom') ? DOCK_TARGET_PX : 0, width: DOCK_TARGET_PX }
+            : { left: 0, right: 0, bottom: 0, height: DOCK_TARGET_PX, maxHeight: 'calc(100% - 2rem)' };
         return (
           <div
             key={dock}
-            className={`absolute flex items-center justify-center border-accent/50 font-mono text-[9px] uppercase tracking-[0.14em] transition-colors ${
+            data-tab-dock-target={dock}
+            data-drop-active={active ? '' : undefined}
+            className={`pointer-events-auto absolute flex items-center justify-center border-accent/50 font-mono text-[9px] uppercase tracking-[0.14em] transition-colors ${
               dock === 'right' ? 'border-l' : 'border-t'
             } ${active ? 'bg-accent/15 text-accent' : 'bg-background/70 text-muted-foreground'}`}
             style={style}
             onDragOver={(e) => {
-              if (!hasTabDrag(e)) return;
+              if (!ui.draggedTab(e)) return;
               e.preventDefault();
-              if (!active) setHover({ target: `dock:${dock}`, zone: { edge: 'center' } });
+              e.dataTransfer.dropEffect = 'move';
+              ui.showDropCue({ kind: 'dock', target: dock });
             }}
-            onDrop={(e) => drop(e, { kind: 'dock', dock })}
+            onDragLeave={() => ui.leaveDropCue('dock', dock)}
+            onDrop={(e) => ui.dropTab(e, { kind: 'dock', dock })}
           >
-            <span className={dock === 'right' ? '[writing-mode:vertical-rl]' : ''}>{dock} dock</span>
+            <span className={`pointer-events-none ${dock === 'right' ? '[writing-mode:vertical-rl]' : ''}`}>{dock} dock</span>
           </div>
         );
       })}

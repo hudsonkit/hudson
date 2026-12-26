@@ -1,8 +1,9 @@
 // macOS, from packages/web/electron: bun scripts/smoke-workspace.ts /path/to/Electron.app
-// Reload a TabArea and drive a TabShell with panels through the menu bridge in an offscreen renderer.
+// Drag and reload a TabArea and drive a TabShell with panels through the menu bridge in an offscreen renderer.
 // BrowserView loads a local-only synthetic page. The xterm transport is simulated.
 import type { BunPlugin } from 'bun';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -20,7 +21,8 @@ import { TerminalRelay } from './hudsonkit/components/TerminalRelay';
 import { useTerminalRelay } from './hudsonkit/hooks/useTerminalRelay';
 import { createLocalTabStore, tabStorageKey } from './hudsonkit/workspace/tabs/store';
 
-const storeKey = { workspaceId: 'workbench', windowId: 'main' };
+const dragFixture = location.search === '?drag';
+const storeKey = { workspaceId: dragFixture ? 'drag' : 'workbench', windowId: 'main' };
 const key = tabStorageKey(storeKey);
 window.snapshot = () => JSON.parse(localStorage.getItem(key));
 if (location.search === '?stale') {
@@ -89,7 +91,7 @@ createRoot(document.getElementById('root')).render(
             bottom: <input aria-label="Bottom fixture"/>,
           }}
           workspace={{ id: persistent ? 'panels' : 'commands', name: 'Commands', apps: apps.map(app => ({app})) }}/>
-      : <TabArea ref={window.tabs} apps={apps} newInstanceId={() => 'tab-' + (++id)}
+      : <TabArea ref={window.tabs} apps={apps} newInstanceId={() => (dragFixture ? 'drag-tab-' : 'tab-') + (++id)}
           store={createLocalTabStore()} storeKey={storeKey} initialTabs={initialTabs}/>}
   </PlatformProvider>
 );
@@ -717,10 +719,152 @@ async function smoke() {
   await expectPanel('inspector', true);
   assert.deepEqual(await panelSizes(), [220, 280, 210]);
 
+  stage = 'prepare live browser, editor and terminal for tab drags';
+  await load('drag');
+  await waitFor('window.pageTitle === "Start"');
+  await js('document.querySelector("[aria-label=Address]").focus()');
+  await query(destination);
+  await js('document.querySelector("[aria-label=Address]").form.requestSubmit()');
+  await waitFor('window.pageTitle === "Docs"');
+  await waitFor('!!snapshot()?.layout');
+  const { id: mainGroup } = await js('snapshot().layout.root');
+  const mainTabs = `[data-tab-group="${mainGroup}"] [role="tab"]`;
+  const browserTab = 'drag-tab-1';
+  const notesTab = 'drag-tab-2';
+  const shellTab = 'drag-tab-3';
+  const tabSelector = (id: string) => `[role="tab"][data-tab-id="${id}"]`;
+  const dockTarget = (dock: 'right' | 'bottom') => `[data-tab-dock-target="${dock}"]`;
+  const dockedTab = (dock: 'right' | 'bottom', id: string) => `[data-dock="${dock}"] ${tabSelector(id)}`;
+  const groupTarget = `[data-tab-drop-group="${mainGroup}"]`;
+  const insertMarker = '[data-tab-insert-marker]';
+  const element = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
+  const checkMainOrder = async (expected: string[]) => {
+    const tabs = await js(`Array.from(document.querySelectorAll(${JSON.stringify(mainTabs)}), el => el.dataset.tabId)`);
+    assert.deepEqual(tabs, expected);
+    await waitFor(`snapshot()?.layout.root.tabs?.join(",") === ${JSON.stringify(expected.join(','))}`);
+  };
+
+  await js('window.dragGuest = ' + guest);
+  const dragGuestId = await js('dragGuest.getWebContentsId()');
+  await js('dragGuest.executeJavaScript("entry.focus(); entry.value = \'drag guest\'; entry.setSelectionRange(2, 7)")');
+  await click(element(tabSelector(notesTab)));
+  await waitFor('!!document.querySelector("#notes")?.offsetWidth');
+  await js('window.dragNote = document.querySelector("#notes"); dragNote.focus()');
+  await query('drag editor draft');
+  await js('dragNote.setSelectionRange(1, 6)');
+  await click(element(tabSelector(shellTab)));
+  await waitFor('window.term && sent.some(f => f.type === "session:init")');
+  await js('sockets[0].receive({type:"session:ready", sessionId:"live", reconnectToken:"proof"})');
+  await js('window.dragTerm = term; window.dragSocket = sockets[0]; new Promise(r => term.write("drag marker", () => r(true)))');
+  await click(element(tabSelector(browserTab)));
+
+  // Intercept the native drag that these pointer events generate so Chromium
+  // can deliver it inside the hidden renderer without starting an OS drag.
+  await wc.debugger.sendCommand('Input.setInterceptDrags', { enabled: true });
+  const point = async (selector: string, fraction: number) => {
+    const { x, y, width, height } = await js(element(selector) + '.getBoundingClientRect().toJSON()');
+    return { x: x + width * fraction, y: y + height / 2 };
+  };
+  async function drag(
+    id: string, target: string, preview: string,
+    { fraction = 0.5, cancel = false }: { fraction?: number; cancel?: boolean } = {},
+  ) {
+    const start = await point(tabSelector(id), 0.25);
+    const intercepted = once(wc.debugger, 'message', { signal: AbortSignal.timeout(2000) });
+    const left = { button: 'left', buttons: 1 };
+    await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...start });
+    await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', ...start, ...left, clickCount: 1 });
+    await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...start, ...left, x: start.x + 16 });
+    const [, method, params] = await intercepted;
+    assert.equal(method, 'Input.dragIntercepted');
+    await waitFor('!!' + element(target));
+    const end = await point(target, fraction);
+    const event = { ...end, data: params.data };
+    await wc.debugger.sendCommand('Input.dispatchDragEvent', { type: 'dragEnter', ...event });
+    await wc.debugger.sendCommand('Input.dispatchDragEvent', { type: 'dragOver', ...event });
+    await waitFor('!!' + element(preview));
+    await wc.debugger.sendCommand('Input.dispatchDragEvent', { type: cancel ? 'dragCancel' : 'drop', ...event });
+    await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...end, button: 'left', clickCount: 1 });
+    await waitFor('!' + element('[data-tab-dock-target], [data-tab-drop-preview], ' + insertMarker));
+  }
+  async function checkLiveTabs() {
+    assert.equal(await js(guest + ' === dragGuest && dragGuest.getWebContentsId() === ' + dragGuestId), true);
+    assert.deepEqual(await js('dragGuest.executeJavaScript("[entry.value, entry.selectionStart, entry.selectionEnd]")'), ['drag guest', 2, 7]);
+    assert.deepEqual(await js('[document.querySelector("#notes") === dragNote, dragNote.value, dragNote.selectionStart, dragNote.selectionEnd]'), [true, 'drag editor draft', 1, 6]);
+    assert.equal(await js('term === dragTerm && sockets.length === 1 && sockets[0] === dragSocket && dragSocket.readyState === WebSocket.OPEN'), true);
+    assert.equal(await js('term.buffer.active.getLine(0).translateToString(true)'), 'drag marker');
+  }
+  async function dockLiveTabs() {
+    await drag(browserTab, dockTarget('right'), dockTarget('right') + '[data-drop-active]');
+    await waitFor('!!' + element(dockedTab('right', browserTab)));
+    await drag(shellTab, dockTarget('bottom'), dockTarget('bottom') + '[data-drop-active]');
+    await waitFor('!!' + element(dockedTab('bottom', shellTab)));
+    await checkMainOrder([notesTab]);
+  }
+
+  stage = 'reorder tabs by dragging within the main strip';
+  await drag(browserTab, tabSelector(shellTab), insertMarker, { fraction: 0.7 });
+  await checkMainOrder([notesTab, shellTab, browserTab]);
+
+  stage = 'drag live browser and terminal to the right and bottom docks';
+  await dockLiveTabs();
+  await checkLiveTabs();
+  await js('term.focus()');
+  await waitFor(active + '.classList.contains("xterm-helper-textarea")');
+  await key('z');
+  assert.equal(await typed(), 'z');
+  await waitFor(`snapshot().layout.docks.bottom?.group.tabs[0] === "${shellTab}"`);
+  const beforeCancel = await js('snapshot().layout');
+
+  stage = 'cancel a native drag over a valid group drop target';
+  const centerPreview = groupTarget + ' [data-tab-drop-preview="center"]';
+  await drag(shellTab, groupTarget, centerPreview, { cancel: true });
+  await checkMainOrder([notesTab]);
+  assert.equal(await js('!!' + element(dockedTab('bottom', shellTab))), true);
+  assert.deepEqual(await js('snapshot().layout'), beforeCancel);
+
+  stage = 'drag both docked tabs back into the main group';
+  await drag(shellTab, groupTarget, centerPreview);
+  await drag(browserTab, tabSelector(notesTab), insertMarker, { fraction: 0.25 });
+  await checkMainOrder([browserTab, notesTab, shellTab]);
+  assert.equal(await js(element('[data-dock="right"], [data-dock="bottom"]')), null);
+  await checkLiveTabs();
+
+  stage = 'move a focused editor into a new dock and drag it back';
+  await click(element(tabSelector(notesTab)));
+  await js('dragNote.focus()');
+  await waitFor(active + ' === dragNote');
+  await js('window.dragNoteBlurred = false; dragNote.addEventListener("blur", () => window.dragNoteBlurred = true, { once: true })');
+  await js(`tabs.current.move("${notesTab}", { dock: "right" })`);
+  await waitFor('!!' + element(dockedTab('right', notesTab)));
+  await settle();
+  assert.equal(await js(active + ' === dragNote'), true);
+  assert.equal(await js('dragNoteBlurred'), false);
+  await checkLiveTabs();
+  await drag(notesTab, tabSelector(shellTab), insertMarker, { fraction: 0.25 });
+  await checkMainOrder([browserTab, notesTab, shellTab]);
+  await waitFor(active + ' === dragNote');
+  await checkLiveTabs();
+
+  stage = 'persist pointer-driven tab placements and reload live content';
+  await dockLiveTabs();
+  await checkLiveTabs();
+  await wc.debugger.sendCommand('Input.setInterceptDrags', { enabled: false });
+  await waitFor(`snapshot().layout.docks.bottom?.group.tabs[0] === "${shellTab}"`);
+  const draggedLayout = await js('snapshot().layout');
+  await load('drag');
+  await checkMainOrder([notesTab]);
+  assert.equal(await js('!!' + element(dockedTab('right', browserTab))), true);
+  assert.equal(await js('!!' + element(dockedTab('bottom', shellTab))), true);
+  assert.deepEqual(await js('snapshot().layout'), draggedLayout);
+  await waitFor('window.pageTitle === "Docs"');
+  assert.equal(await js('document.querySelector("#notes").value'), 'drag editor draft');
+  await reconnect();
+
   assert.deepEqual(logs, []);
   browser.dispose();
   bridge.dispose();
-  finish('PASS Electron ' + process.versions.electron + ' workspace reload, splits, draft, address, terminal, recovery, command routing, tab search, live themes, shortcut conflicts, sync across windows, persistence/reset, panel resize/toggle/compact behavior, and editor/guest focus');
+  finish('PASS Electron ' + process.versions.electron + ' workspace reload, splits, draft, address, terminal, recovery, command routing, tab search, live themes, shortcut conflicts, sync across windows, persistence/reset, panel resize/toggle/compact behavior, editor/guest focus, and pointer-driven tab reorder/dock/return/cancel');
 }
 
 if (process.versions.electron) void smoke();

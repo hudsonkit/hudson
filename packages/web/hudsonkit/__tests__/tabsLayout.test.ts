@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import moveCases from './fixtures/tab-move.json';
 import closeCases from './fixtures/tab-close.json';
 import {
   activateTab,
@@ -206,6 +207,52 @@ describe('removeTab', () => {
 });
 
 describe('moveTab', () => {
+  it.each(moveCases)('$name', (test) => {
+    const { layout, newId } = base(test.tabs.map(String));
+    const seeded = (test.into ?? []).reduce(
+      (ws, id) => addTab(ws, String(id), { kind: 'dock', dock: 'right' }, newId), layout,
+    );
+    const initial = activateTab(seeded, String(test.selected));
+    const dock = test.dock === 'bottom' ? 'bottom' : 'right';
+    const next = moveTab(initial, String(test.move), test.dock
+      ? { kind: 'dock', dock }
+      : { kind: 'group', group: initial.docks.right?.group.id ?? 'n1', index: test.index }, newId);
+    expect(findGroup(next, 'n1')).toMatchObject({
+      tabs: test.remaining.map(String),
+      active: test.active === null ? null : String(test.active),
+    });
+    expect(next.docks[dock]?.group.tabs).toEqual(test.destination?.map(String));
+    expect(focusedTab(next)).toBe(String(test.destination ? test.move : test.active));
+    expect(findGroup(initial, 'n1')!.tabs).toEqual(test.tabs.map(String));
+    if (!test.destination && test.tabs.every((id, i) => id === test.remaining[i])) expect(next).toBe(initial);
+  });
+
+  it('rejects stale destinations and attempts to split a dock without detaching', () => {
+    const { layout, newId } = base();
+    const next = addTab(layout, 'x', { kind: 'dock', dock: 'right' }, newId);
+    const group = next.docks.right!.group.id;
+    expect(moveTab(next, 'b', { kind: 'group', group: 'gone' }, newId)).toBe(next);
+    expect(moveTab(next, 'b', { kind: 'split', group: 'gone', edge: 'top' }, newId)).toBe(next);
+    expect(moveTab(next, 'b', { kind: 'split', group, edge: 'top' }, newId)).toBe(next);
+  });
+
+  it('keeps a dock and its size when moving its only tab back into it', () => {
+    const { layout, newId } = base();
+    const docked = addTab(layout, 'x', { kind: 'dock', dock: 'right', size: 0.42 }, newId);
+    const group = docked.docks.right!.group.id;
+    expect(moveTab(docked, 'x', { kind: 'dock', dock: 'right' }, newId)).toBe(docked);
+    const hidden = setDockVisible(docked, 'right', false);
+    expect(moveTab(hidden, 'x', { kind: 'group', group }, newId)).toEqual(docked);
+    expect(moveTab(hidden, 'x', { kind: 'dock', dock: 'right' }, newId)).toEqual(docked);
+  });
+
+  it('treats an invalid slot as append, including a background tab already at the end', () => {
+    const { layout, newId } = base();
+    const placement = { kind: 'group', group: 'n1', index: NaN } as const;
+    expect(moveTab(layout, 'c', placement, newId)).toBe(layout);
+    expect(allTabs(moveTab(layout, 'b', placement, newId))).toEqual(['a', 'c', 'b']);
+  });
+
   it('reorders within a group', () => {
     const { layout, newId } = base();
     const next = moveTab(layout, 'c', { kind: 'group', group: 'n1', index: 0 }, newId);

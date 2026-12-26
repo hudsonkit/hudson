@@ -1,0 +1,52 @@
+[
+  {
+    "name": "reorder forward to a final slot",
+    "tabs": [1, 2, 3, 4], "selected": 2, "move": 1, "index": 2,
+    "remaining": [2, 3, 1, 4], "active": 1
+  },
+  {
+    "name": "reorder back to the beginning",
+    "tabs": [1, 2, 3], "selected": 3, "move": 3, "index": 0,
+    "remaining": [3, 1, 2], "active": 3
+  },
+  {
+    "name": "clamp beyond the last slot",
+    "tabs": [1, 2, 3], "selected": 1, "move": 2, "index": 99,
+    "remaining": [1, 3, 2], "active": 2
+  },
+  {
+    "name": "same slot does not steal selection",
+    "tabs": [1, 2, 3], "selected": 1, "move": 2, "index": 1,
+    "remaining": [1, 2, 3], "active": 1
+  },
+  {
+    "name": "a missing tab cannot create a dock",
+    "tabs": [1, 2], "selected": 2, "move": 9, "dock": "right",
+    "remaining": [1, 2], "active": 2
+  },
+  {
+    "name": "move the first active tab to a new right dock",
+    "tabs": [1, 2, 3], "selected": 1, "move": 1, "dock": "right",
+    "remaining": [2, 3], "active": 2, "destination": [1]
+  },
+  {
+    "name": "move the last active tab to a new bottom row",
+    "tabs": [1, 2, 3], "selected": 3, "move": 3, "dock": "bottom",
+    "remaining": [1, 2], "active": 2, "destination": [3]
+  },
+  {
+    "name": "move the middle active tab between two peers and leave the left selected",
+    "tabs": [1, 2, 3], "selected": 2, "move": 2, "into": [4, 5], "index": 1,
+    "remaining": [1, 3], "active": 1, "destination": [4, 2, 5]
+  },
+  {
+    "name": "move a background tab to the leading slot",
+    "tabs": [1, 2, 3], "selected": 3, "move": 2, "into": [4], "index": 0,
+    "remaining": [1, 3], "active": 3, "destination": [2, 4]
+  },
+  {
+    "name": "pane center appends and leaves no selection in the empty source",
+    "tabs": [1], "selected": 1, "move": 1, "into": [2, 3],
+    "remaining": [], "active": null, "destination": [2, 3, 1]
+  }
+]

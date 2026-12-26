@@ -20,7 +20,7 @@ import { HudMenu, type HudMenuEntry } from '../../components/behaviors/HudMenu';
 import { MoreHorizontal, X } from '../../icons';
 import type { ActivitySnapshot } from '../../types/activity';
 import type { TabGroupNode, TabSummary } from '../../types/tabs';
-import { TAB_DRAG_MIME, hasTabDrag, useTabAreaUi } from './areaContext';
+import { useTabAreaUi } from './areaContext';
 import { focusedTab } from './layout';
 
 export interface TabStripProps {
@@ -35,7 +35,9 @@ export function TabStrip({ group, focused, actions }: TabStripProps) {
   const { controller } = ui;
   const { api, ops, apps } = controller;
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const [insertAt, setInsertAt] = useState<number | null>(null);
+  const lastHover = useRef<{ mime: string; groupId: string; x: number; before: string | null } | null>(null);
+  const cue = ui.dropCue;
+  const before = cue?.kind === 'strip' && cue.target === group?.id ? cue.before : undefined;
   const [overflowing, setOverflowing] = useState(false);
 
   const byId = new Map(api.tabs.map((t) => [t.instanceId, t]));
@@ -68,37 +70,44 @@ export function TabStrip({ group, focused, actions }: TabStripProps) {
     else if (right > el.scrollLeft + el.clientWidth) el.scrollLeft = right - el.clientWidth + 8;
   }, [activeId]);
 
-  const indexFromPointer = (clientX: number): number => {
-    const el = scrollerRef.current;
-    if (!el) return tabs.length;
-    const nodes = Array.from(el.querySelectorAll<HTMLElement>('[data-tab-id]'));
-    for (let i = 0; i < nodes.length; i++) {
-      const r = nodes[i]!.getBoundingClientRect();
-      if (clientX < r.left + r.width / 2) return i;
+  const beforeFromPointer = (clientX: number, dragged: string): string | null => {
+    for (const node of scrollerRef.current?.querySelectorAll<HTMLElement>('[data-tab-id]') ?? []) {
+      const id = node.dataset.tabId;
+      if (!id || id === dragged) continue;
+      const r = node.getBoundingClientRect();
+      if (clientX < r.left + r.width / 2) return id;
     }
-    return nodes.length;
+    return null;
+  };
+
+  const stayedInPlace = (id: string, target: string | null) => {
+    const index = group?.tabs.indexOf(id) ?? -1;
+    return index !== -1 && (group?.tabs[index + 1] ?? null) === target;
   };
 
   const onDragOver = (e: DragEvent) => {
-    if (!group || !hasTabDrag(e)) return;
+    const drag = ui.draggedTab(e);
+    if (!group || !drag) return;
+    const target = beforeFromPointer(e.clientX, drag.instanceId);
+    lastHover.current = { mime: drag.mime, groupId: group.id, x: e.clientX, before: target };
+    if (stayedInPlace(drag.instanceId, target)) {
+      ui.showDropCue(null);
+      return;
+    }
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
-    setInsertAt(indexFromPointer(e.clientX));
+    ui.showDropCue({ kind: 'strip', target: group.id, before: target });
   };
 
   const onDrop = (e: DragEvent) => {
-    if (!group || !hasTabDrag(e)) return;
-    e.preventDefault();
-    const id = e.dataTransfer.getData(TAB_DRAG_MIME) || ui.dragging;
-    setInsertAt(null);
-    ui.setDragging(null);
-    if (!id) return;
-    let index = indexFromPointer(e.clientX);
-    const from = group.tabs.indexOf(id);
-    // Same strip: the index is counted with the tab still in place.
-    if (from !== -1 && from < index) index -= 1;
-    if (from === index) return;
-    ops.moveTo(id, { kind: 'group', group: group.id, index });
+    const drag = ui.draggedTab(e);
+    if (!group || !drag) return;
+    const hover = lastHover.current;
+    // A peer can close and reflow the strip between hover and release.
+    const target = hover?.mime === drag.mime && hover.groupId === group.id && hover.x === e.clientX
+      ? hover.before : beforeFromPointer(e.clientX, drag.instanceId);
+    const stale = target !== null && !group.tabs.includes(target);
+    ui.dropTab(e, stale || stayedInPlace(drag.instanceId, target) ? null : { kind: 'group', group: group.id }, target);
   };
 
   const focusTabButton = (index: number) => {
@@ -149,10 +158,14 @@ export function TabStrip({ group, focused, actions }: TabStripProps) {
       className="relative flex h-8 shrink-0 items-stretch border-b bg-background/95 select-none"
       style={{ borderColor: 'var(--hud-chrome-border, oklch(var(--border) / 0.8))' }}
       onDragOver={onDragOver}
-      onDragLeave={() => setInsertAt(null)}
+      onDragLeave={(e) => {
+        if (group && (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget))) {
+          ui.leaveDropCue('strip', group.id);
+        }
+      }}
       onDrop={onDrop}
       onPointerDown={(e) => {
-        if (group && e.button === 0) ops.focusGroup(group.id);
+        if (group && e.button === 0 && !(e.target as Element).closest('[data-tab-id]')) ops.focusGroup(group.id);
       }}
     >
       <div
@@ -167,7 +180,7 @@ export function TabStrip({ group, focused, actions }: TabStripProps) {
             tab={tab}
             selected={tab.instanceId === activeId}
             focusedGroup={focused}
-            insertBefore={insertAt === index}
+            insertBefore={before === tab.instanceId}
             glyph={apps.get(tab.appId)?.tab?.glyph}
             icon={controller.state.meta.get(tab.instanceId)?.icon ?? null}
             activity={ui.activityFor(tab.instanceId)}
@@ -176,20 +189,13 @@ export function TabStrip({ group, focused, actions }: TabStripProps) {
             onSelect={() => api.focus(tab.instanceId)}
             onClose={() => api.close(tab.instanceId)}
             onKeyDown={(e) => onKeyDown(e, index, tab)}
-            onDragStart={(e) => {
-              e.dataTransfer.setData(TAB_DRAG_MIME, tab.instanceId);
-              e.dataTransfer.setData('text/plain', tab.title);
-              e.dataTransfer.effectAllowed = 'move';
-              // Defer: changing the DOM inside dragstart can cancel the drag.
-              setTimeout(() => ui.setDragging(tab.instanceId), 0);
+            onDragStart={(e, previousFocus) => {
+              if (group) ui.startDrag(e, tab.instanceId, group.id, previousFocus);
             }}
-            onDragEnd={() => {
-              setInsertAt(null);
-              ui.setDragging(null);
-            }}
+            onDragEnd={ui.endDrag}
           />
         ))}
-        {insertAt === tabs.length && tabs.length > 0 && <InsertMarker />}
+        {before === null && <InsertMarker />}
         <div className="min-w-4 flex-1" aria-hidden />
       </div>
       {(overflowing || actions) && (
@@ -213,7 +219,7 @@ export function TabStrip({ group, focused, actions }: TabStripProps) {
 }
 
 function InsertMarker() {
-  return <span aria-hidden className="pointer-events-none relative z-10 -mx-px w-0.5 self-stretch bg-accent" />;
+  return <span data-tab-insert-marker="" aria-hidden className="pointer-events-none relative z-10 -mx-px w-0.5 shrink-0 self-stretch bg-accent" />;
 }
 
 function cssEscape(value: string): string {
@@ -250,11 +256,12 @@ function TabButton({
   onSelect(): void;
   onClose(): void;
   onKeyDown(e: KeyboardEvent): void;
-  onDragStart(e: DragEvent): void;
-  onDragEnd(): void;
+  onDragStart(e: DragEvent<HTMLDivElement>, previousFocus?: Element | null): void;
+  onDragEnd(e: DragEvent<HTMLDivElement>): void;
 }) {
   // Remember which URL failed, so a new icon gets a fresh try.
   const [failedIcon, setFailedIcon] = useState<string | null>(null);
+  const previousFocus = useRef<Element | null>(null);
   const iconFailed = !!icon && failedIcon === icon;
   const dot = statusDot(tab, activity);
   const sleeping = tab.sleeping && !selected;
@@ -290,9 +297,15 @@ function TabButton({
         onMouseDown={(e) => {
           // Stop middle-click autoscroll.
           if (e.button === 1) e.preventDefault();
+          if (e.button === 0) previousFocus.current = e.currentTarget.ownerDocument.activeElement;
         }}
+        onPointerUp={() => { previousFocus.current = null; }}
+        onPointerCancel={() => { previousFocus.current = null; }}
         onKeyDown={onKeyDown}
-        onDragStart={onDragStart}
+        onDragStart={(e) => {
+          onDragStart(e, previousFocus.current);
+          previousFocus.current = null;
+        }}
         onDragEnd={onDragEnd}
         title={tab.detail ? `${tab.title} — ${tab.detail}` : tab.title}
         className={`group/tab relative flex max-w-[220px] min-w-[96px] shrink-0 cursor-default items-center gap-1.5 border-r pl-2.5 pr-1 font-mono text-[11px] tracking-[0.01em] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
@@ -314,7 +327,7 @@ function TabButton({
         >
           {icon && !iconFailed ? (
             // eslint-disable-next-line @next/next/no-img-element -- favicons from arbitrary hosts; next/image is not available in the kit
-            <img src={icon} alt="" className="h-3.5 w-3.5 rounded-[2px]" onError={() => setFailedIcon(icon)} />
+            <img src={icon} alt="" draggable={false} className="h-3.5 w-3.5 rounded-[2px]" onError={() => setFailedIcon(icon)} />
           ) : (
             glyph ?? tab.title.slice(0, 1).toUpperCase()
           )}

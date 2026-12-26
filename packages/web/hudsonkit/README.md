@@ -139,6 +139,28 @@ To focus a specific control after switching tabs, mark it with
 `data-hudson-command-focus`. The shell falls back to `data-hudson-restore-focus`
 and then the tab button. A delayed mount yields to any intervening user focus.
 
+### Moving tabs
+
+In a desktop `TabArea`, drag a tab to the insertion line in any visible strip.
+Drop on another pane's center to append, on a main pane's edge to split, or
+on the outer right or bottom target to dock. Escape cancels the drag.
+For keyboard access, search the command palette for **Move Tab**.
+
+Use the same `TabsApi` from `useTabs()` or the shell ref for app actions.
+
+```ts
+tabs.move(id, { group: groupId, index: 0 })
+tabs.move(id, { beside: otherId })
+tabs.move(id, { dock: 'right' })
+```
+
+The index is the final zero-based position after removing the moving tab.
+A move selects that tab in its destination and keeps the same mounted content.
+If the source loses its active tab, the left neighbor takes over, or the right
+one at the beginning of the strip. Closing still prefers the right neighbor.
+A missing tab, group or anchor leaves the layout alone. Drags stay in the
+originating tab area.
+
 ### Workspace panels
 
 `TabShell` uses the active app's `LeftPanel` slot for its sidebar and

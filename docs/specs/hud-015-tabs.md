@@ -299,7 +299,7 @@ interface OpenTabOptions {
     | 'beside'                    // after the requesting tab, in its group
     | 'right' | 'below'           // split the focused group
     | { dock: TabDock }
-    | { group: string }
+    | { group: string; index?: number }
     | { beside: string; split?: 'right' | 'below' }; // another tab's instanceId
   /** Open without focusing it, and without moving focus (⌘-click). */
   inactive?: boolean;
@@ -430,6 +430,9 @@ sleep policy, holds, web guests in Electron, and crash recovery.
 | `tabs.close` | ⌘W | Close the focused tab (asks first if it holds session work) |
 | `tabs.reopen` | ⌘⇧T | Reopen the last closed tab |
 | `tabs.next` / `tabs.previous` | ⌃⇥ / ⌃⇧⇥ | Cycle tabs |
+| `tabs.move-left` / `tabs.move-right` | — | Move the focused tab one slot in its strip |
+| `tabs.move-to-main` | — | Return a docked tab to the main area |
+| `tabs.move-to-right-dock` / `tabs.move-to-bottom-dock` | — | Move the focused tab into a dock and reveal it |
 | `tabs.split-right` / `tabs.split-below` | — | Move the focused tab to a new split |
 | `tabs.dock.right` / `tabs.dock.bottom` | — | Toggle a dock |
 | `tabs.select.N` | ⌘1–⌘9 | Select tab N, or group N if the app sets `selectTarget: 'group'` |
@@ -473,8 +476,15 @@ sleep policy, holds, web guests in Electron, and crash recovery.
 v1:
 
 - Click a tab to focus it. Middle-click or the close button closes it.
-- Drag a tab to reorder it in its strip, onto another group's strip, or into
-  a dock.
+- Drag a tab to an insertion line in its strip or another group's strip.
+  A pane center appends. The outer right and bottom targets open docks.
+  Escape cancels the drag. A drag belongs to one tab area and one live tab.
+- A move keeps the same instance and selects it at the destination. The
+  optional group index counts from zero after removing the moving tab.
+  If the source loses its active tab, select the left neighbour, then the
+  right. Moving a background tab preserves the source selection. A stale
+  group or peer, a same-slot drop and a lone tab splitting its own group
+  leave the layout and focus unchanged.
 - **Drop a tab on a group's edge to split there,** with a drop preview. The
   first draft deferred this; Linea uses it today through dockview, so leaving
   it out would be a regression for the first migration.

@@ -176,9 +176,10 @@ export function resolvePlacement(placement: OpenTabPlacement | undefined, ctx: P
   }
   if ('dock' in placement) return { kind: 'dock', dock: placement.dock, size };
   if ('group' in placement) {
-    return findGroup(layout, placement.group)
+    if (!findGroup(layout, placement.group)) return { kind: 'group', group: focusedGroup };
+    return placement.index === undefined
       ? { kind: 'group', group: placement.group }
-      : { kind: 'group', group: focusedGroup };
+      : { kind: 'group', group: placement.group, index: placement.index };
   }
   const loc = locateTab(layout, placement.beside);
   if (!loc) return { kind: 'group', group: focusedGroup };
