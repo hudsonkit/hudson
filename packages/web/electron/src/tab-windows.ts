@@ -1,4 +1,4 @@
-import { BrowserWindow, app, dialog, type WebContents } from 'electron';
+import { BrowserWindow, app, dialog, screen, type WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import {
   WORKSPACE_TAB_WINDOWS_CHANNEL,
@@ -10,8 +10,11 @@ import {
   type TabWindowTransfer,
 } from 'hudsonkit/bridge-protocol';
 import { HudsonBridgeError, type HudsonBridge } from './bridge';
+import { sessionFile, TabWindowRecovery } from './tab-window-recovery';
 
 export interface HudsonWorkspaceTabWindowOptions {
+  /** Opt in for workspaces with a durable store. Use an app-private directory under userData. */
+  recoveryDirectory?: string;
   /** Create a same-document window using the same bridge and app policies. */
   openWindow(options: { source: BrowserWindow; home: BrowserWindow; workspaceId: string; point?: TabWindowPoint }): BrowserWindow | null;
 }
@@ -32,15 +35,25 @@ interface WorkspaceWindow {
   url: string;
   fixedWorkspaceId?: string;
   workspaceId?: string;
+  session?: TabWindowRecovery;
   focusedAt: number;
   registered: boolean;
   ready: boolean;
   transfer?: Transfer;
   closeRequested: boolean;
   allowClose: boolean;
+  retire?: boolean;
+  closingForQuit?: QuitAttempt;
+  restoreFocus?: boolean;
   closePromptPending?: boolean;
   returnTimer?: ReturnType<typeof setTimeout>;
   cleanup(): void;
+}
+
+interface QuitAttempt {
+  cancelled: boolean;
+  closed: Set<WorkspaceWindow>;
+  stop(): void;
 }
 
 interface Transfer {
@@ -69,12 +82,23 @@ function contains(bounds: Electron.Rectangle, { x, y }: TabWindowPoint): boolean
   return x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + bounds.height;
 }
 
+function visibleBounds(saved: Electron.Rectangle): Electron.Rectangle {
+  const area = screen.getDisplayMatching(saved).workArea;
+  const width = Math.min(area.width, Math.max(240, saved.width));
+  const height = Math.min(area.height, Math.max(120, saved.height));
+  const x = Math.min(area.x + area.width - width, Math.max(area.x, saved.x));
+  const y = Math.min(area.y + area.height - height, Math.max(area.y, saved.y));
+  return { x, y, width, height };
+}
+
 function allowedTabs(tabs: TabWindowTransfer[]): boolean {
   if (!Array.isArray(tabs) || tabs.length === 0) return false;
   const ids = new Set<string>();
   for (const tab of tabs) {
     const id = tab?.instance?.instanceId;
+    const generation = tab?.instance?.transferGeneration;
     if (typeof id !== 'string' || id.length === 0 || ids.has(id) ||
+      (generation !== undefined && (!Number.isSafeInteger(generation) || generation < 1)) ||
       typeof tab.instance.appId !== 'string' || tab.instance.appId.length === 0 ||
       !Array.isArray(tab.holds) || !tab.holds.every((hold) => typeof hold === 'string') ||
       !Array.isArray(tab.awakeHolds) || !tab.awakeHolds.every((hold) => typeof hold === 'string')) return false;
@@ -101,9 +125,13 @@ export function installWorkspaceTabWindows(
   installed.add(bridge);
   const windows = new Map<BrowserWindow, WorkspaceWindow>();
   const pages = new Map<WebContents, WorkspaceWindow>();
+  // A workspace switch can release the last native reference to a session.
+  // Reopening it still reads the same Chromium cache, not a cold snapshot.
+  const loadedSessions = new Set<string>();
   const hovers = new Map<WorkspaceWindow, { source: WorkspaceWindow; target: WorkspaceWindow; point: TabWindowPoint }>();
   let focusSequence = 0;
   let quitRequested = false;
+  let quitting: QuitAttempt | undefined;
   let closeTask: ReturnType<typeof setImmediate> | undefined;
   let disposed = false;
 
@@ -169,12 +197,19 @@ export function installWorkspaceTabWindows(
     }).then(({ response }) => {
       entry.closePromptPending = false;
       if (disposed || entry.window.isDestroyed()) return;
-      if (response === 1) entry.window.destroy();
-      else stopClose(entry);
+      if (response === 1) {
+        entry.retire = true;
+        entry.window.destroy();
+      } else stopClose(entry);
     }, () => {
       entry.closePromptPending = false;
       if (!disposed) stopClose(entry);
     });
+  }
+
+  function needsDrain(entry: WorkspaceWindow): boolean {
+    return !!entry.transfer || (entry.home !== entry &&
+      (!entry.session || !!entry.returnTimer || entry.closeRequested || entry.home.closeRequested));
   }
 
   function scheduleClosures(): void {
@@ -190,7 +225,7 @@ export function installWorkspaceTabWindows(
           continue;
         }
         if (home.transfer || children.some((entry) => entry.returnTimer || entry.closePromptPending)) continue;
-        const next = children.find((entry) => quitRequested || home.closeRequested || entry.closeRequested);
+        const next = children.find((entry) => (quitRequested && !entry.session) || home.closeRequested || entry.closeRequested);
         if (!next || next.transfer) continue;
         if (!home.ready || !valid(home) || !next.ready || !valid(next) || next.workspaceId !== home.workspaceId) {
           returnFailed(next);
@@ -200,28 +235,89 @@ export function installWorkspaceTabWindows(
         next.returnTimer.unref();
         if (!send(next, { event: 'return' })) returnFailed(next);
       }
-      if (quitRequested && ![...windows.values()].some((entry) => entry.home !== entry || entry.transfer)) {
+      if (quitRequested && ![...windows.values()].some(needsDrain)) {
         quitRequested = false;
         app.quit();
       }
     });
   }
 
+  function reopenAfterVeto(entry: WorkspaceWindow): void {
+    const { home, session } = entry;
+    if (disposed || !session || session !== home.session || home.window.isDestroyed() ||
+      [...windows.values()].some(other => other.session === session && other.id === entry.id)) return;
+    const saved = session.savedWindow(entry.id);
+    if (saved) openSavedWindows(home, [saved]);
+  }
+
+  function watchQuit(event: Electron.Event): void {
+    // A close handler or renderer beforeunload can still cancel app.quit()
+    // after another window has closed. Observe every app window, including
+    // any unrelated windows whose veto keeps this workspace alive.
+    const watched = BrowserWindow.getAllWindows().map(window => ({ window, contents: window.webContents }));
+    const attempt: QuitAttempt = {
+      cancelled: false, closed: new Set(),
+      stop() {
+        if (quitting !== attempt) return;
+        quitting = undefined;
+        app.removeListener('will-quit', attempt.stop);
+        for (const { window, contents } of watched) {
+          window.removeListener('close', checkClose);
+          contents.removeListener('will-prevent-unload', checkUnload);
+        }
+      },
+    };
+    function cancelQuit() {
+      if (quitting !== attempt) return;
+      attempt.cancelled = true;
+      attempt.stop();
+      for (const entry of attempt.closed) reopenAfterVeto(entry);
+      attempt.closed.clear();
+    }
+    // Check once all other listeners have had their say. On
+    // will-prevent-unload, preventDefault overrides the renderer's veto.
+    function checkClose(e: Electron.Event) {
+      setImmediate(() => { if (e.defaultPrevented) cancelQuit(); });
+    }
+    function checkUnload(e: Electron.Event) {
+      setImmediate(() => { if (!e.defaultPrevented) cancelQuit(); });
+    }
+    quitting?.stop();
+    quitting = attempt;
+    app.once('will-quit', attempt.stop);
+    for (const { window, contents } of watched) {
+      window.on('close', checkClose);
+      contents.on('will-prevent-unload', checkUnload);
+    }
+    checkClose(event);
+  }
+
   function onQuit(event: Electron.Event): void {
-    if (![...windows.values()].some((entry) => entry.home !== entry || entry.transfer)) return;
+    if (event.defaultPrevented) return;
+    if (![...windows.values()].some(needsDrain)) {
+      watchQuit(event);
+      for (const entry of windows.values()) {
+        if (entry !== entry.home) entry.session?.place(entry.id, entry.window.getNormalBounds());
+      }
+      return;
+    }
     event.preventDefault();
     quitRequested = true;
     scheduleClosures();
   }
 
-  function enroll(window: BrowserWindow, url: string, home?: WorkspaceWindow, fixedWorkspaceId?: string): WorkspaceWindow {
+  function enroll(window: BrowserWindow, url: string, home?: WorkspaceWindow, fixedWorkspaceId?: string, id?: string): WorkspaceWindow {
     if (disposed || window.isDestroyed() || windows.has(window)) throw new Error('Tab window cannot be enrolled');
     const contents = window.webContents;
     const entry: WorkspaceWindow = {
-      window, contents, url, fixedWorkspaceId, workspaceId: fixedWorkspaceId, id: randomUUID(),
+      window, contents, url, fixedWorkspaceId, workspaceId: fixedWorkspaceId, id: id ?? randomUUID(), session: home?.session,
       get home() { return home ?? entry; },
       focusedAt: 0, registered: false, ready: false, closeRequested: false, allowClose: false,
       cleanup() {
+        if (placementTimer) clearTimeout(placementTimer);
+        window.removeListener('move', onPlacement);
+        window.removeListener('resize', onPlacement);
+        window.removeListener('show', onShow);
         window.removeListener('focus', onFocus);
         window.removeListener('close', onClose);
         window.removeListener('closed', forget);
@@ -229,12 +325,35 @@ export function installWorkspaceTabWindows(
         contents.removeListener('render-process-gone', reset);
       },
     };
-    function onFocus(): void { entry.focusedAt = ++focusSequence; }
+    let placementTimer: ReturnType<typeof setTimeout> | undefined;
+    function onPlacement(): void {
+      if (placementTimer) clearTimeout(placementTimer);
+      placementTimer = setTimeout(() => {
+        placementTimer = undefined;
+        if (!window.isDestroyed()) entry.session?.place(entry.id, window.getNormalBounds());
+      }, 200);
+      placementTimer.unref();
+    }
+    function onFocus(): void {
+      entry.focusedAt = ++focusSequence;
+      if (!quitting) entry.session?.place(entry.id, undefined, true);
+    }
+    function onShow(): void {
+      if (entry.restoreFocus && entry.session === entry.home.session) focusDestination(entry.home, entry);
+      entry.restoreFocus = false;
+    }
     function onClose(event: Electron.Event): void {
       clearHover(entry);
+      entry.closingForQuit = undefined;
+      entry.retire = false;
       if (entry.allowClose) {
         entry.allowClose = false;
+        entry.retire = true;
         clearReturn(entry);
+        return;
+      }
+      if (quitting && (entry.session || entry === entry.home)) {
+        if (entry !== entry.home) entry.closingForQuit = quitting;
         return;
       }
       if (entry.home === entry && !entry.transfer &&
@@ -257,14 +376,23 @@ export function installWorkspaceTabWindows(
     }
     function forget(): void {
       reset();
+      if (entry.retire) entry.session?.remove(entry.id);
       entry.cleanup();
       windows.delete(window);
       pages.delete(contents);
+      const attempt = entry.closingForQuit;
+      if (attempt?.cancelled) reopenAfterVeto(entry);
+      else if (attempt) attempt.closed.add(entry);
       scheduleClosures();
     }
     windows.set(window, entry);
     pages.set(contents, entry);
     bridge.attach(contents);
+    if (home?.session) {
+      window.on('move', onPlacement);
+      window.on('resize', onPlacement);
+      window.once('show', onShow);
+    }
     window.on('focus', onFocus);
     window.on('close', onClose);
     window.once('closed', forget);
@@ -299,7 +427,8 @@ export function installWorkspaceTabWindows(
     const window = point && Number.isFinite(point.x) && Number.isFinite(point.y) ? windowAt(point) : undefined;
     const target = window && windows.get(window);
     if (!point || !workspaceId || !target || target === source || target.home !== home ||
-      target.workspaceId !== workspaceId || !target.ready || !valid(target) || !valid(home) ||
+      target.workspaceId !== workspaceId || target.session !== source.session || source.session !== home.session ||
+      !target.ready || !valid(target) || !valid(home) ||
       source.transfer || target.transfer || quitRequested || home.closeRequested ||
       source.closeRequested || source.returnTimer || target.closeRequested || target.returnTimer) {
       clearHover(source, false);
@@ -328,6 +457,47 @@ export function installWorkspaceTabWindows(
     }
   }
 
+  function sessionFor(entry: WorkspaceWindow, workspaceId: string, storeId?: string): TabWindowRecovery | undefined {
+    if (!options.recoveryDirectory) return;
+    if (storeId === undefined) {
+      if (entry !== entry.home && entry.session) throw new HudsonBridgeError('not_allowed');
+      return;
+    }
+    if (typeof storeId !== 'string' || !storeId.length || storeId.length > 512) throw new HudsonBridgeError('not_allowed');
+    const file = sessionFile(options.recoveryDirectory, entry.url, workspaceId, storeId);
+    if (entry !== entry.home) {
+      if (entry.session?.file !== file) throw new HudsonBridgeError('not_allowed');
+      return entry.session;
+    }
+    // Reuse a live family on reload or when switching back to a workspace.
+    const existing = [...windows.values()].find(other => other.session?.file === file);
+    if (existing && existing.home !== entry) throw new HudsonBridgeError('not_allowed');
+    const session = existing?.session ?? TabWindowRecovery.open(file, !loadedSessions.has(file));
+    if (!session) throw new HudsonBridgeError('not_allowed');
+    return session;
+  }
+
+  function openSavedWindows(home: WorkspaceWindow, saved: { id: string; bounds: Electron.Rectangle }[]): void {
+    const { workspaceId, session } = home;
+    if (!workspaceId || home !== home.home || !session) throw new HudsonBridgeError('not_allowed');
+    const focused = session.focusedId;
+    let destination: WorkspaceWindow | undefined;
+    for (const child of saved) {
+      try {
+        const window = options.openWindow({ source: home.window, home: home.window, workspaceId });
+        if (!window || window.isDestroyed() || windows.has(window)) continue;
+        const entry = enroll(window, home.url, home, workspaceId, child.id);
+        if (child.id === focused) destination = entry;
+        window.setBounds(visibleBounds(child.bounds));
+      } catch {
+        // Keep the saved window in the index if its factory cannot open it this time.
+      }
+    }
+    // createHudsonWindow shows the page asynchronously on ready-to-show.
+    if (destination?.window.isVisible()) focusDestination(home, destination);
+    else if (destination && BrowserWindow.getFocusedWindow() === home.window) destination.restoreFocus = true;
+  }
+
   function waitFor(transfer: Transfer, phase: Phase, event?: TabWindowEvent): Promise<boolean> {
     if (transfer.cancelled) return Promise.resolve(false);
     return new Promise((resolve) => {
@@ -348,7 +518,8 @@ export function installWorkspaceTabWindows(
     const { home } = source;
     const { workspaceId } = source;
     const { tabs, target: destination } = request;
-    if (!workspaceId || source.transfer || !valid(home) || !destination || !allowedTabs(tabs)) return rejected;
+    const session = source.session;
+    if (!workspaceId || source.transfer || !valid(home) || session !== home.session || !destination || !allowedTabs(tabs)) return rejected;
     if ((quitRequested || home.closeRequested || source.closeRequested || source.returnTimer) &&
       destination.kind !== 'home') return rejected;
     const canHandoffFocus = BrowserWindow.getFocusedWindow() === source.window;
@@ -393,7 +564,7 @@ export function installWorkspaceTabWindows(
         return rejected;
       }
     }
-    if (target.transfer || (target !== home && (target.closeRequested || target.returnTimer)) ||
+    if (session !== target.session || target.transfer || (target !== home && (target.closeRequested || target.returnTimer)) ||
       (!created && (!target.ready || !valid(target) || target.workspaceId !== workspaceId))) return rejected;
     clearHover(target);
 
@@ -409,8 +580,14 @@ export function installWorkspaceTabWindows(
       })) return rejected;
       if (!await waitFor(transfer, 'apply', { event: 'apply', transferId })) return rejected;
       if (transfer.cancelled || !valid(source) || !valid(target)) return rejected;
+      // Either renderer can disappear between its durable save and our reply.
+      // Until the destination ACK, the source wins any duplicate on restart.
+      const ids = tabs.map(tab => tab.instance.instanceId);
+      if (session && !session.claim(ids, source.id,
+        created ? { id: target.id, bounds: target.window.getNormalBounds() } : undefined)) return rejected;
       if (!await waitFor(transfer, 'commit', { event: 'finish', transferId, committed: true })) return rejected;
       if (transfer.cancelled || !valid(source) || !valid(target)) return rejected;
+      if (session && !session.claim(ids, target.id)) return rejected;
       committed = true;
       send(target, { event: 'settled', transferId });
       if (canHandoffFocus) focusDestination(source, target);
@@ -419,7 +596,10 @@ export function installWorkspaceTabWindows(
       if (!committed) send(target, { event: 'finish', transferId: transfer.id, committed: false });
       source.transfer = undefined;
       target.transfer = undefined;
-      if (created && !committed && !target.window.isDestroyed()) target.window.destroy();
+      if (created && !committed) {
+        session?.remove(target.id);
+        if (!target.window.isDestroyed()) target.window.destroy();
+      }
       scheduleClosures();
     }
   }
@@ -434,17 +614,42 @@ export function installWorkspaceTabWindows(
         (entry.fixedWorkspaceId !== undefined && entry.fixedWorkspaceId !== workspaceId)) {
         throw new HudsonBridgeError('not_allowed');
       }
-      if (entry.workspaceId !== workspaceId) {
+      const session = sessionFor(entry, workspaceId, request.homeStoreId);
+      // A new destination's first registration is part of the transfer.
+      // Every later registration supersedes any outstanding renderer ACK.
+      const transfer = entry.transfer;
+      if (transfer && (transfer.target !== entry || transfer.waiting?.phase !== 'ready')) cancel(transfer);
+      if (entry.workspaceId !== workspaceId || entry.session !== session) {
         clearHover(entry);
         cancel(entry.transfer);
         entry.ready = false;
         entry.workspaceId = workspaceId;
+        if (entry === entry.home) entry.id = session?.homeId ?? (entry.session ? randomUUID() : entry.id);
+        entry.session = session;
       }
       entry.registered = true;
-      return { windowId: entry.id, homeWindowId: entry.home.id, detached: entry !== entry.home } satisfies TabWindowIdentity;
+      const recovery = entry === entry.home && session?.recovery;
+      const liveOwners = session?.liveOwners(new Set([...windows.values()]
+        .filter(other => other !== entry && other.home === entry.home && other.session === session && !other.window.isDestroyed())
+        .map(other => other.id)));
+      return {
+        windowId: entry.id, homeWindowId: session?.homeId ?? entry.home.id, detached: entry !== entry.home,
+        ...(recovery ? { recovery } : {}),
+        ...(liveOwners ? { liveOwners } : {}),
+      } satisfies TabWindowIdentity;
     }
     if (!entry.registered) throw new HudsonBridgeError('not_allowed');
     if (request?.op === 'ready') {
+      if (request.restoreWindowIds !== undefined) {
+        if (entry !== entry.home || !entry.session) throw new HudsonBridgeError('not_allowed');
+        const saved = entry.session.confirm(request.restoreWindowIds, request.retainRetiredWindowIds);
+        if (!saved) throw new HudsonBridgeError('not_allowed');
+        openSavedWindows(entry, saved);
+      }
+      // The renderer can display its home after a child read fails. Do not
+      // admit a new move until it has reconciled the saved owners.
+      if (entry.session?.recovery) return rejected;
+      if (entry === entry.home && entry.session) loadedSessions.add(entry.session.file);
       entry.ready = true;
       const transfer = entry.transfer;
       if (transfer?.target === entry && transfer.waiting?.phase === 'ready') transfer.waiting.reply(true);
@@ -494,6 +699,7 @@ export function installWorkspaceTabWindows(
     dispose() {
       if (disposed) return;
       disposed = true;
+      quitting?.stop();
       if (closeTask) clearImmediate(closeTask);
       app.removeListener('before-quit', onQuit);
       bridge.setChannel(WORKSPACE_TAB_WINDOWS_CHANNEL, null);
@@ -508,6 +714,7 @@ export function installWorkspaceTabWindows(
       }
       windows.clear();
       pages.clear();
+      loadedSessions.clear();
     },
   };
 }

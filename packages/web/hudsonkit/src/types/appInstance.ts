@@ -19,4 +19,6 @@ export interface AppInstance {
   params?: unknown;
   /** The app's params version when `params` was written (HUD-015). */
   paramsVersion?: number;
+  /** HudsonKit increments this on each cross-window transfer. Absent on legacy snapshots. */
+  transferGeneration?: number;
 }

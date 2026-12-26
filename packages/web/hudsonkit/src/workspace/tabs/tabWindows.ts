@@ -31,10 +31,10 @@ export interface TabWindowActions {
   setHitTest(resolve: TabWindowHitTest, preview: WindowHover): () => void;
 }
 
-export function useTabWindowConnection(enabled: boolean, workspaceId: string) {
+export function useTabWindowConnection(enabled: boolean, workspaceId: string, homeStoreId?: string) {
   const { channels } = usePlatform();
   const channel = useMemo(() => enabled ? channels?.channel(WORKSPACE_TAB_WINDOWS_CHANNEL) : undefined, [channels, enabled]);
-  const [registered, setRegistered] = useState<{ channel: PlatformHostChannel; workspaceId: string; identity: TabWindowIdentity | null }>();
+  const [registered, setRegistered] = useState<{ channel: PlatformHostChannel; workspaceId: string; homeStoreId?: string; identity: TabWindowIdentity | null }>();
 
   useEffect(() => {
     if (!channel) return;
@@ -42,20 +42,20 @@ export function useTabWindowConnection(enabled: boolean, workspaceId: string) {
     const register = async () => {
       let identity: TabWindowIdentity | null = null;
       try {
-        const value = await request<TabWindowIdentity>(channel, { op: 'register', workspaceId });
+        const value = await request<TabWindowIdentity>(channel, { op: 'register', workspaceId, homeStoreId });
         if (typeof value?.windowId === 'string' && typeof value.homeWindowId === 'string' && typeof value.detached === 'boolean') {
           identity = value;
         }
       } catch {
         // The host hasn't opted this window into tab transfer.
       }
-      if (live) setRegistered({ channel, workspaceId, identity });
+      if (live) setRegistered({ channel, workspaceId, homeStoreId, identity });
     };
     void register();
     return () => { live = false; };
-  }, [channel, workspaceId]);
+  }, [channel, workspaceId, homeStoreId]);
 
-  const current = channel && registered?.channel === channel && registered.workspaceId === workspaceId ? registered : null;
+  const current = channel && registered?.channel === channel && registered.workspaceId === workspaceId && registered.homeStoreId === homeStoreId ? registered : null;
 
   return {
     channel,
@@ -74,6 +74,8 @@ export type PrepareTabWindowDrop = (event: Prepare, identity: TabWindowIdentity,
 
 interface WindowOperations {
   ready: boolean;
+  restoreWindowIds?: string[];
+  retainRetiredWindowIds?: string[];
   scope: object;
   outgoing: RefObject<Map<object, Set<string>>>;
   setOutgoing(scope: object, ids: Set<string> | null): void;
@@ -242,8 +244,11 @@ export function useTabWindowActions(
   }, [channel, connection]);
 
   useEffect(() => {
-    if (channel && connection && ops.ready) void request(channel, { op: 'ready' }).catch(() => {});
-  }, [channel, connection, ops.ready, ops.scope]);
+    if (channel && connection && ops.ready) void request(channel, {
+      op: 'ready', restoreWindowIds: ops.restoreWindowIds,
+      ...(ops.retainRetiredWindowIds?.length ? { retainRetiredWindowIds: ops.retainRetiredWindowIds } : {}),
+    }).catch(() => {});
+  }, [channel, connection, ops.ready, ops.scope, ops.restoreWindowIds, ops.retainRetiredWindowIds]);
 
   return useMemo(() => connection && {
     ...connection,

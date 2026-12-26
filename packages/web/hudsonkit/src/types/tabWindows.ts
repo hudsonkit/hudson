@@ -7,6 +7,10 @@ export interface TabWindowIdentity {
   windowId: string;
   homeWindowId: string;
   detached: boolean;
+  /** The home renderer reconciles persisted copies before children open. */
+  recovery?: { windowIds: string[]; owners: Record<string, string>; retiredWindowIds?: string[] };
+  /** Other live owners to check when this renderer alone restarts. */
+  liveOwners?: Record<string, string>;
 }
 
 export interface TabWindowPoint { x: number; y: number }
@@ -21,8 +25,9 @@ export interface TabWindowTransfer {
 }
 
 export type TabWindowRequest =
-  | { op: 'register'; workspaceId: string }
-  | { op: 'ready' | 'close' | 'cancelReturn' }
+  | { op: 'register'; workspaceId: string; homeStoreId?: string }
+  | { op: 'ready'; restoreWindowIds?: string[]; retainRetiredWindowIds?: string[] }
+  | { op: 'close' | 'cancelReturn' }
   | { op: 'hover'; point: TabWindowPoint | null }
   | { op: 'move'; tabs: TabWindowTransfer[]; target: TabWindowTarget }
   | { op: 'ack'; transferId: string; phase: 'prepare' | 'apply' | 'commit'; accepted: boolean };

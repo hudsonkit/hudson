@@ -50,12 +50,15 @@ synchronously and loads the same workspace with the same preload and guest
 policies. The bridge enrolls each child automatically.
 
 ```ts
+import { app } from 'electron'
+import { join } from 'node:path'
 import { installWorkspaceTabWindows } from '@hudsonkit/electron/main'
 
 const windows = installWorkspaceTabWindows(bridge, {
+  recoveryDirectory: join(app.getPath('userData'), 'tab-windows'),
   openWindow({ point }) {
     return createHudsonWindow({
-      bridge, url,
+      bridge, url, showInactive: true,
       window: point ? { x: Math.round(point.x), y: Math.round(point.y) } : {},
     })
   },
@@ -72,15 +75,50 @@ with the same workspace can exchange tabs. The main process resolves the
 desktop point and the receiver computes placement at its own zoom level.
 
 A native close returns the child’s tabs to its home. If the return fails,
-a visible window offers to stay open or close explicitly. A normal quit
-returns tabs before closing the home. Use a stable home store key and keep
-the coordinator until the windows close, then call `windows.dispose()`.
-Detached store keys are per native window. Automatic discovery of orphaned
-child snapshots after a process crash requires a host recovery policy.
+a visible window offers to stay open or close explicitly. Keep the
+coordinator until the windows close, then call `windows.dispose()`.
+
+#### Restore detached windows after quit or a crash
+
+Set `recoveryDirectory` as above and use a persistent renderer store shared
+by every window. The default local store works when the windows share an
+origin and a persistent Electron session. Give each home a stable, unique
+`windowId` within its workspace. The default is `main`. Reopen the same
+document URL, workspace and home key on launch. Without a recovery directory
+or with `store={null}`, quitting returns tabs to the home.
+
+With recovery enabled, quitting keeps detached windows in the session.
+The main process atomically saves an index of window IDs, child bounds,
+focus and tab ownership. On next launch the home renderer checks the
+snapshots, resolves interrupted moves and reopens children with surviving
+tabs. Bounds are constrained to available displays. Use `showInactive`
+so children can open without stealing focus while the shell restores it.
+An unreadable index is left untouched and prevents transfer registration
+for that home. A missing or empty child snapshot cannot restore a window.
+
+Chromium writes local storage to disk asynchronously. After docking back,
+the index keeps the old window ID until a later launch confirms all its
+tabs are accounted for. A surviving draft can then return to the home
+without reopening a closed window. A transfer counter on each tab lets
+the renderer distinguish a newer draft from a stale home copy after
+consecutive crashes. If only one renderer reloads, it checks
+the other window's saved copy before dropping a duplicate. A cancelled
+quit restores children that closed before their home vetoed the quit.
+
+The renderer store holds the draft itself. Read `const { params, setParams } = useTab()`
+in the component, then call `setParams({ ...params, draft: nextText })` in
+the change handler or persist edits in your app’s document store. `onTransfer` captures a move
+only. A crash can lose edits held in component state or waiting for a
+debounced save. A terminal needs its own surviving session to reconnect.
 
 Run `bun scripts/smoke-workspace.ts /path/to/Electron.app --tab-windows`
 for the hidden two-window check. It uses Chromium pointer capture, injects
 desktop coordinates for offscreen windows and checks a simulated session relay.
+On macOS use `--tab-window-recovery` instead to force-stop the hidden fixture
+with a move in progress, restore its draft, selection, focus and bounds,
+and cancel a quit. It force-stops again immediately after docking back, then
+checks for missing tabs and duplicates both on relaunch and when only the
+source renderer reloads mid-transfer. The test uses a temporary profile.
 
 ### TabShell commands
 

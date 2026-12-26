@@ -1,11 +1,12 @@
 // macOS, from packages/web/electron: bun scripts/smoke-workspace.ts /path/to/Electron.app
 // Drag and reload a TabArea and drive a TabShell with panels through the menu bridge in an offscreen renderer.
 // Add --tab-windows to run the hidden cross-window transfer scenario instead.
+// Add --tab-window-recovery to force-kill a hidden transfer and the subsequent dock-back.
 // BrowserView loads a local-only synthetic page. The xterm transport is simulated.
 import type { BunPlugin } from 'bun';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -123,6 +124,12 @@ if (windowFixture && adapter.channels) {
         async request(body) {
           const reply = await channel.request(body);
           tabWindowReplies.push({ op: body.op, reply });
+          // Simulate a crash after the destination commits, before the source
+          // sees the broker reply and releases its still-persisted copy.
+          if (window.holdMoved && body.op === 'move' && reply.status === 'moved') {
+            window.awaitingRelease = true;
+            return new Promise(() => {});
+          }
           return reply;
         },
       };
@@ -188,15 +195,21 @@ async function launch() {
       entrypoints: [entry, resolve(dirname(entry), '../src/preload-entry.ts')],
       external: ['electron'], format: 'cjs', target: 'node', outdir: work, naming: '[name].cjs', plugins: [source],
     });
-    const run = Bun.spawnSync([
-      '/usr/bin/open', '-n', '-g', '-j', '-W', bundle, '--args', join(work, 'smoke-workspace.cjs'),
-      '--user-data-dir=' + join(work, 'profile'), '--disable-background-networking', '--no-first-run',
-      ...process.argv.slice(3).filter(arg => arg === '--tab-windows'),
-    ], { timeout: 45_000 });
-    assert.equal(run.exitCode, 0, run.stderr.toString());
-    const report = readFileSync(join(work, 'result'), 'utf8');
-    assert(report.startsWith('PASS '), report);
-    console.log(report);
+    const scenarios = process.argv.includes('--tab-window-recovery')
+      ? ['interrupt', 'restore', 'verify'].map(phase => ['--tab-window-recovery=' + phase])
+      : [process.argv.slice(3).filter(arg => arg === '--tab-windows')];
+    for (const args of scenarios) {
+      const result = join(work, 'result');
+      rmSync(result, { force: true });
+      const run = Bun.spawnSync([
+        '/usr/bin/open', '-n', '-g', '-j', '-W', bundle, '--args', join(work, 'smoke-workspace.cjs'),
+        '--user-data-dir=' + join(work, 'profile'), '--disable-background-networking', '--no-first-run', ...args,
+      ], { timeout: 45_000 });
+      assert.equal(run.exitCode, 0, run.stderr.toString());
+      const report = readFileSync(result, 'utf8');
+      assert(report.startsWith('PASS '), report);
+      console.log(report);
+    }
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -244,16 +257,28 @@ async function smoke() {
     installGuests(win, bridge);
     return win;
   }
-  const tabWindowSmoke = process.argv.includes('--tab-windows');
+  const recovery = process.argv.find(arg => arg.startsWith('--tab-window-recovery='))?.split('=')[1];
+  const tabWindowSmoke = recovery || process.argv.includes('--tab-windows');
   const win = tabWindowSmoke
     ? hiddenWindow({ x: 24, y: 100, width: 680, height: 480, frame: false })
     : hiddenWindow();
   const wc = win.webContents;
   wc.session.webRequest.onBeforeRequest((req, cb) => cb({ cancel: !req.url.startsWith('file:') }));
   if (tabWindowSmoke) {
-    await smokeTabWindows(win, hiddenWindow, bridge, work, (value) => { stage = value; });
+    await smokeTabWindows(win, hiddenWindow, bridge, work, (value) => { stage = value; }, recovery);
     assert.deepEqual(logs, []);
+    if (recovery === 'interrupt' || recovery === 'restore') {
+      writeFileSync(join(work, 'result'), 'PASS Electron ' + process.versions.electron + (recovery === 'interrupt'
+        ? ' interrupted with both durable copies'
+        : ' restored identity, bounds, selection, focus, draft and terminal, then interrupted at dock-back'));
+      process.kill(process.pid, 'SIGKILL');
+      return;
+    }
     bridge.dispose();
+    if (recovery) {
+      finish('PASS Electron ' + process.versions.electron + ' relaunched without stale windows and reloaded one renderer without duplicate tabs');
+      return;
+    }
     finish('PASS Electron ' + process.versions.electron + ' hidden tab windows, captured drag tear-off and round trip, hover cues, rejection and Escape, dock-back and native close, draft reload and terminal reconnect');
     return;
   }
@@ -941,6 +966,7 @@ async function smokeTabWindows(
   bridge: import('../src/bridge').HudsonBridge,
   work: string,
   stage: (name: string) => void,
+  recovery?: string,
 ) {
   const { installWorkspaceTabWindows } = await import('../src/main');
   const origin = main.getContentBounds();
@@ -950,7 +976,9 @@ async function smokeTabWindows(
   // The detached window has the same trusted page, with one fewer registered app.
   childURL.hash = 'detached';
   const children: Electron.BrowserWindow[] = [];
+  const recoveryDirectory = recovery ? join(work, 'window-index') : undefined;
   const windows = installWorkspaceTabWindows(bridge, {
+    recoveryDirectory,
     openWindow() {
       const child = hiddenWindow({
         x: origin.x + origin.width + 24, y: origin.y, width: 680, height: 480, frame: false,
@@ -1063,6 +1091,84 @@ async function smokeTabWindows(
     await run(win, 'new Promise(resolve => term.write("live terminal", () => resolve(true)))');
   }
 
+  const expected = join(work, 'expected.json');
+  const draft = 'unsaved cross-window draft';
+  const registeredId = "window.tabWindowReplies?.find(frame => frame.op === 'register')?.reply?.windowId";
+  const ready = "window.tabWindowReplies?.some(frame => frame.op === 'ready')";
+  if (recovery === 'restore' || recovery === 'verify') {
+    stage('relaunch the interrupted workspace');
+    const { notes, shell, privateNote, homeId, childId, bounds } = JSON.parse(readFileSync(expected, 'utf8'));
+    await main.loadURL(homeURL.href);
+    await waitFor(() => run(main, ready), 'repaired home');
+    assert.equal(await run(main, registeredId), homeId);
+    if (recovery === 'restore') {
+      await order(main, [privateNote]);
+      assert.equal(children.length, 1);
+      const child = children[0];
+      await waitFor(() => run(child, ready), 'recovered child');
+      assert.equal(await run(child, registeredId), childId);
+      assert.deepEqual(child.getNormalBounds(), bounds);
+      await order(child, [notes, shell]);
+      assert.equal(await run(child, 'tabs.current.tabs.find(tab => tab.active)?.instanceId'), notes);
+      await note(child, draft);
+      await waitFor(() => run(child, 'document.activeElement.id === "notes"'), 'restored draft focus');
+      await focus(child, shell);
+      await terminal(child, true);
+      await focus(child, notes);
+      stage('cancel app quit from the home renderer');
+      const { app } = await import('electron');
+      let closing = false;
+      child.once('close', () => { closing = true; });
+      await main.webContents.executeJavaScript('window.onbeforeunload = () => false; true', true);
+      const veto = once(main.webContents, 'will-prevent-unload');
+      app.quit();
+      await veto;
+      await new Promise(resolve => setImmediate(resolve));
+      await run(main, 'window.onbeforeunload = null; true');
+      if (closing) {
+        await waitFor(() => children.length === 2, 'reopen child after quit veto');
+        await waitFor(() => run(children[1], ready), 'reopened child ready');
+        assert.equal(await run(children[1], registeredId), childId);
+        await order(children[1], [notes, shell]);
+      }
+      stage('explicitly close the recovered child and return both tabs');
+      const restored = children.at(-1)!;
+      const closed = once(restored, 'closed');
+      restored.close();
+      await closed;
+      const index = join(recoveryDirectory!, readdirSync(recoveryDirectory!).find(file => file.endsWith('.json'))!);
+      const data = JSON.parse(readFileSync(index, 'utf8'));
+      assert.deepEqual(data.windows, []);
+      assert.deepEqual(data.retiredWindowIds, [childId]);
+      assert.equal(data.owners[notes], homeId);
+      assert.equal(data.owners[shell], homeId);
+      // Kill the fixture immediately. No explicit flush or renderer round trip.
+      return;
+    } else {
+      assert.equal(children.length, 0);
+    }
+    await order(main, [notes, shell, privateNote]);
+    await focus(main, notes);
+    await note(main, draft);
+    stage('reload only the source while a committed copy is still in its store');
+    await run(main, 'window.holdMoved = true');
+    await command(main, 'tabs.detach');
+    await waitFor(() => run(main, 'window.awaitingRelease'), 'source awaiting removal');
+    await order(main, [notes, shell, privateNote]);
+    assert.equal(children.length, 1);
+    const owner = children[0];
+    await note(owner, draft);
+    await main.loadURL(homeURL.href);
+    await waitFor(() => run(main, ready), 'reloaded home');
+    assert.equal(await run(main, registeredId), homeId);
+    await order(main, [shell, privateNote]);
+    await order(owner, [notes]);
+    await note(owner, draft);
+    assert.equal(children.length, 1);
+    windows.dispose();
+    return;
+  }
+
   stage('seed a workspace with a live terminal and an unsaved draft');
   await main.loadURL(homeURL.href);
   await waitFor(() => run(main, "tabs.current?.tabs.length === 3 && tabWindowReplies.some(frame => frame.op === 'ready')"),
@@ -1073,7 +1179,6 @@ async function smokeTabWindows(
   await focus(main, notes);
   await note(main, '');
   await run(main, 'document.getElementById("notes").focus()');
-  const draft = 'unsaved cross-window draft';
   await main.webContents.debugger.sendCommand('Input.insertText', { text: draft });
   await note(main, draft);
 
@@ -1106,8 +1211,34 @@ async function smokeTabWindows(
   await order(child, [shell]);
 
   stage('transfer the draft to the leading strip slot in the second window');
+  if (recovery) await run(main, 'window.holdMoved = true');
   await drag(main, notes, childSlot, { cue: childCue });
   await order(child, [notes, shell]);
+  if (recoveryDirectory) {
+    stage('interrupt a committed move while the source still owns a second copy');
+    await waitFor(() => run(main, 'window.awaitingRelease'), 'destination ACK');
+    await order(main, [notes, privateNote]);
+    await note(child, draft);
+    const homeId = await run(main, registeredId);
+    const childId = await run(child, registeredId);
+    assert(homeId && childId && homeId !== childId);
+    const { screen } = await import('electron');
+    const area = screen.getPrimaryDisplay().workArea;
+    child.setBounds({ x: area.x + 24, y: area.y + 32, width: 610, height: 410 });
+    const bounds = child.getNormalBounds();
+    const index = join(recoveryDirectory, readdirSync(recoveryDirectory).find(file => file.endsWith('.json'))!);
+    await waitFor(() => {
+      const data = JSON.parse(readFileSync(index, 'utf8'));
+      return data.owners[notes] === childId && data.windows[0]?.bounds.width === bounds.width;
+    }, 'durable destination ownership and geometry');
+    const raw = readFileSync(index, 'utf8');
+    assert(!raw.includes(draft) && !raw.includes('window-proof') && !raw.includes('window-close'));
+    writeFileSync(expected, JSON.stringify({ notes, shell, privateNote, homeId, childId, bounds }));
+    main.webContents.session.flushStorageData();
+    // The session API schedules a Chromium storage flush without an acknowledgement.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    return;
+  }
   await order(main, [privateNote]);
   await note(child, draft);
   await note(main, 'private content', '#private-note');

@@ -372,6 +372,139 @@ function dropTransferredTabs(ws: TabWorkspaceState, ids: ReadonlySet<string>): T
   return withReturnHints({ ...ws, layout, instances: ws.instances.filter(tab => !ids.has(tab.instanceId)) }, hints);
 }
 
+function transferGeneration(tab: AppInstance): number {
+  const value = tab.transferGeneration;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+// A crash can leave both the prepared destination and the original tab on
+// disk. Remove losers only after finding a surviving owner. A retired window
+// is a backup for an interrupted return, never a window to reopen.
+async function reconcileWindows(
+  store: TabStore, key: TabStoreKey, identity: TabWindowIdentity, home: TabWorkspaceState | null,
+  restore: (saved: TabWorkspaceState | null) => TabWorkspaceState | null, current: () => boolean, newId: NewId,
+) {
+  const { windowIds, owners, retiredWindowIds } = identity.recovery!;
+  const retired = new Set(retiredWindowIds);
+  const snapshots = new Map<string, TabWorkspaceState | null>([[identity.windowId, home]]);
+  for (const windowId of windowIds) {
+    if (!current()) return;
+    if (windowId === key.windowId || snapshots.has(windowId)) throw new Error('Conflicting window storage keys');
+    snapshots.set(windowId, restore(await store.load({ ...key, windowId })));
+  }
+  if (retired.has(identity.windowId) || [...retired].some(id => !snapshots.has(id))) {
+    throw new Error('Conflicting retired windows');
+  }
+  const winner = new Map<string, string>();
+  const closed = new Map<string, string>();
+  for (const [windowId, ws] of snapshots) {
+    if (!ws || retired.has(windowId)) continue;
+    for (const { instanceId } of ws.instances) {
+      if (!winner.has(instanceId) || owners[instanceId] === windowId) winner.set(instanceId, windowId);
+    }
+    for (const { instance } of ws.recentlyClosed) closed.set(instance.instanceId, windowId);
+  }
+
+  // Keep the old copy until a later cold load observes the transfer. A save
+  // may resolve before Chromium has flushed localStorage to disk.
+  const retained = new Set<string>();
+  // A second detach/return can happen before the first backup is pruned.
+  // A newer draft or explicit close supersedes the older backup.
+  for (const windowId of [...retired].reverse()) {
+    const child = snapshots.get(windowId);
+    if (!child) continue;
+    for (const { instance } of child.recentlyClosed) {
+      if (!closed.has(instance.instanceId)) closed.set(instance.instanceId, windowId);
+    }
+    const survivors = new Map(child.instances.filter(tab =>
+      !winner.has(tab.instanceId) && !closed.has(tab.instanceId)).map(tab => [tab.instanceId, tab]));
+    // Two consecutive crashes can leave the original Home copy on disk
+    // alongside a retired child that captured a newer draft on tear-off.
+    // Keep the Home slot and selection. A tie belongs to the live copy.
+    const replacements = new Map<string, AppInstance>();
+    const byId = new Map(child.instances.map(tab => [tab.instanceId, tab]));
+    for (const local of home?.instances ?? []) {
+      const id = local.instanceId;
+      const backup = byId.get(id);
+      if (winner.get(id) === identity.windowId && !closed.has(id) && backup?.appId === local.appId &&
+          transferGeneration(backup) > transferGeneration(local)) replacements.set(id, backup);
+    }
+    if (!survivors.size && !replacements.size) continue;
+    retained.add(windowId);
+    // A retained backup can also contain a tab closed in a newer window.
+    // Keep that close record as long as it still suppresses a stale copy.
+    for (const { instanceId } of child.instances) {
+      const closedBy = closed.get(instanceId);
+      if (closedBy && retired.has(closedBy)) retained.add(closedBy);
+    }
+    home ??= emptyTabState(newId);
+    const orders = homeOrders(home, identity.windowId);
+    const hints = tabReturnHints(child);
+    let layout = home.layout;
+    for (const id of allGroups(child.layout).flatMap(group => group.tabs)) {
+      if (!survivors.has(id)) continue;
+      const hint = hints[id];
+      const back = hint?.windowId === identity.windowId && typeof hint.groupId === 'string' &&
+        (hint.dock === undefined || hint.dock === 'right' || hint.dock === 'bottom') ? hint : undefined;
+      const placement = transferPlacement(layout, homePlacement(layout, back, orders, id), false);
+      if (!placement) throw new Error('Cannot restore a retired tab');
+      layout = addTab(layout, id, placement, newId, { activate: false });
+      winner.set(id, identity.windowId);
+    }
+    const active = findGroup(child.layout, child.layout.focusedGroup)?.active;
+    if (!home.instances.length && active && survivors.has(active)) layout = activateTab(layout, active);
+    const instances = home.instances.map(tab => replacements.get(tab.instanceId) ?? tab);
+    instances.push(...survivors.values());
+    home = recordHomeReturns({ ...home, layout, instances },
+      new Set([...survivors.keys(), ...replacements.keys()]), identity.windowId);
+  }
+
+  // Home is first in the map. A failed Home write must leave every backup intact.
+  snapshots.set(identity.windowId, home);
+  const ids: string[] = [];
+  for (const [id, ws] of snapshots) {
+    if (!ws || retained.has(id)) continue;
+    const lost = new Set(ws.instances.map(tab => tab.instanceId).filter(tab => winner.get(tab) !== id));
+    const isHome = id === identity.windowId;
+    const next = lost.size ? dropTransferredTabs(isHome ? recordHomeDepartures(ws, lost, id) : ws, lost) : ws;
+    if (next !== ws || (isHome && retained.size)) {
+      if (!current()) return;
+      await store.save(isHome ? key : { ...key, windowId: id }, next);
+    }
+    if (isHome) home = next;
+    else if (!retired.has(id) && next.instances.length) ids.push(id);
+  }
+  return { home, ids, retainRetiredWindowIds: [...retired].filter(id => retained.has(id)) };
+}
+
+// A reload can interrupt either renderer between a successful transfer and
+// deletion of the other copy. Check the owner's store before dropping ours.
+async function reconcileReload(
+  store: TabStore, key: TabStoreKey, identity: TabWindowIdentity, homeStoreId: string, ws: TabWorkspaceState,
+  restore: (saved: TabWorkspaceState | null) => TabWorkspaceState | null, current: () => boolean,
+) {
+  const owners = new Map(Object.entries(identity.liveOwners ?? {}));
+  const checked = new Map<string, Set<string>>();
+  const lost = new Set<string>();
+  for (const { instanceId } of ws.instances) {
+    const owner = owners.get(instanceId);
+    if (!owner || owner === identity.windowId) continue;
+    const windowId = owner === identity.homeWindowId ? homeStoreId : owner;
+    if (windowId === key.windowId) throw new Error('Conflicting window storage keys');
+    if (!checked.has(owner)) {
+      if (!current()) return;
+      const peer = restore(await store.load({ ...key, windowId }));
+      checked.set(owner, new Set(peer?.instances.map(tab => tab.instanceId)));
+    }
+    if (checked.get(owner)?.has(instanceId)) lost.add(instanceId);
+  }
+  if (!lost.size) return ws;
+  if (!current()) return;
+  const next = dropTransferredTabs(identity.detached ? ws : recordHomeDepartures(ws, lost, identity.windowId), lost);
+  await store.save(key, next);
+  return next;
+}
+
 function transferPlacement(layout: TabLayoutSnapshot, drop: TabWindowPlacement, visible: boolean): LayoutPlacement | null {
   const { placement, before } = drop;
   if (placement.kind === 'dock') return placement;
@@ -457,8 +590,9 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     panelsDisabled,
   } = options;
   const workspaceId = options.storeKey?.workspaceId ?? 'default';
-  const windows = useTabWindowConnection(options.tabWindows ?? false, workspaceId);
-  const windowId = windows.identity?.detached ? windows.identity.windowId : options.storeKey?.windowId ?? 'main';
+  const homeStoreId = options.storeKey?.windowId ?? 'main';
+  const windows = useTabWindowConnection(options.tabWindows ?? false, workspaceId, store ? homeStoreId : undefined);
+  const windowId = windows.identity?.detached ? windows.identity.windowId : homeStoreId;
   const newGroupId = options.newGroupId ?? defaultNewGroupId;
   const newInstanceId = options.newInstanceId ?? ((appId: string) => `${appId}-${shortId()}`);
 
@@ -466,12 +600,13 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   const [state, setState] = useState<ControllerState>(() => initialControllerState(newGroupId));
   // A -> B -> A starts a new load even if B never finished. Reset before
   // rendering children so they never see another workspace's tabs or dialog.
-  const [source, setSource] = useState(() => ({ store, workspaceId, windowId, waiting: windows.waiting, detached: !!windows.identity?.detached }));
+  const [source, setSource] = useState(() => ({ store, workspaceId, windowId, waiting: windows.waiting, identity: windows.identity, detached: !!windows.identity?.detached }));
+  const [recovered, setRecovered] = useState<{ scope: object; ids: string[]; retainRetiredWindowIds: string[] }>();
   const [status, setStatus] = useState<'loading' | 'fresh' | 'restored'>(store ? 'loading' : 'fresh');
   const [pendingClose, setPendingClose] = useState<string | null>(null);
   if (source.store !== store || source.workspaceId !== workspaceId || source.windowId !== windowId ||
-      source.waiting !== windows.waiting || source.detached !== !!windows.identity?.detached) {
-    setSource({ store, workspaceId, windowId, waiting: windows.waiting, detached: !!windows.identity?.detached });
+      source.waiting !== windows.waiting || source.identity !== windows.identity) {
+    setSource({ store, workspaceId, windowId, waiting: windows.waiting, identity: windows.identity, detached: !!windows.identity?.detached });
     setState(initialControllerState(newGroupId));
     setStatus(store ? 'loading' : 'fresh');
     setPendingClose(null);
@@ -810,6 +945,8 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       if (!instance || !loc || !canTransfer(id)) return null;
       const capture = transferHandlersRef.current.get(id);
       try {
+        const generation = transferGeneration(instance) + 1;
+        if (!Number.isSafeInteger(generation)) return null;
         const params = capture ? capture() : instance.params;
         const dockBack = identity.detached ? tabReturnHints(ws)[id] : {
           windowId: identity.windowId,
@@ -819,7 +956,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
           dock: loc.dock,
         };
         result.push(structuredClone({
-          instance: { ...instance, params },
+          instance: { ...instance, params, transferGeneration: generation },
           holds: [...(holdsRef.current.get(id)?.values() ?? [])],
           awakeHolds: [...(awakeHoldsRef.current.get(id)?.values() ?? [])],
           dockBack,
@@ -985,6 +1122,8 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   }, [update, updateWs]);
 
   const windowTransfer = useTabWindowActions(windows, {
+    restoreWindowIds: recovered?.scope === source ? recovered.ids : undefined,
+    retainRetiredWindowIds: recovered?.scope === source ? recovered.retainRetiredWindowIds : undefined,
     ready, scope: source, outgoing: outgoingTabs, setOutgoing, canMove: canTransfer,
     snapshot: snapshotWindowTabs, captureRelease, prepare: prepareWindowDrop,
   });
@@ -1172,15 +1311,30 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     let cancelled = false;
     const load = async () => {
       let snapshot: ReturnType<typeof restoreTabState> | null = null;
+      let hasChildren = false;
+      const current = () => !cancelled && sourceRef.current === source;
+      const restore = (saved: TabWorkspaceState | null) => {
+        if (saved === null) return null;
+        assertSupportedTabLayout(saved);
+        if (!Array.isArray(saved?.instances)) throw new Error('Missing workspace instances');
+        return restoreTabState(saved, appsRef.current, optsRef.current.newGroupId);
+      };
       try {
         const saved = await store.load(key);
-        if (cancelled || sourceRef.current !== source) return;
-        assertSupportedTabLayout(saved);
-        if (saved !== null) {
-          // A custom store may have returned a partial document. Only a
-          // confirmed absence permits opening the seed tabs.
-          if (!Array.isArray(saved?.instances)) throw new Error('Missing workspace instances');
-          snapshot = restoreTabState(saved, appsRef.current, optsRef.current.newGroupId);
+        if (!current()) return;
+        snapshot = restore(saved);
+        if (!source.detached && source.identity?.recovery) {
+          const result = await reconcileWindows(store, key, source.identity, snapshot?.state ?? null,
+            child => restore(child)?.state ?? null, current, optsRef.current.newGroupId);
+          if (!current() || !result) return;
+          snapshot = restore(result.home);
+          hasChildren = !!result.ids.length;
+          setRecovered({ scope: source, ids: result.ids, retainRetiredWindowIds: result.retainRetiredWindowIds });
+        } else if (source.identity?.liveOwners && snapshot) {
+          const state = await reconcileReload(store, key, source.identity, homeStoreId, snapshot.state,
+            peer => restore(peer)?.state ?? null, current);
+          if (!current() || !state) return;
+          snapshot = restore(state);
         }
         // Own the saver for this successful load only. A failed read must
         // never be overwritten with a new workspace, even on quit.
@@ -1193,7 +1347,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       const early = earlyOpensRef.current ?? [];
       earlyOpensRef.current = null;
       let ws = snapshot?.state ?? emptyTabState(gid);
-      if (saver.current && !snapshot && !early.length && !source.detached) {
+      if (saver.current && !snapshot && !hasChildren && !early.length && !source.detached) {
         for (const t of seed ?? []) {
           if (appsRef.current.has(t.appId)) ws = openInto(ws, t, { placement: t.placement, inactive: ws.instances.length > 0 }, iid(t.appId));
         }
@@ -1208,7 +1362,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       saver.current?.dispose();
       saver.current = null;
     };
-  }, [source, openInto, update]);
+  }, [source, homeStoreId, openInto, update]);
 
   // Memory-only controllers seed once.
   const seeded = useRef<typeof source | null>(null);

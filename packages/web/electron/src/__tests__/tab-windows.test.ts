@@ -2,9 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow, WebContents } from 'electron';
 import type { EventEmitter } from 'node:events';
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   WORKSPACE_TAB_WINDOWS_CHANNEL,
   type TabWindowEvent,
+  type TabWindowIdentity,
   type TabWindowRequest,
 } from 'hudsonkit/bridge-protocol';
 import { createHudsonBridge, type HudsonBridge } from '../bridge';
@@ -48,11 +52,13 @@ vi.mock('electron', async () => {
     isMinimized = () => false;
     isAlwaysOnTop = () => false;
     getBounds = () => this.bounds;
+    getNormalBounds = () => this.bounds;
+    setBounds(bounds: Electron.Rectangle) { this.bounds = bounds; this.emit('move'); }
     getContentBounds = () => ({ ...this.bounds, y: this.bounds.y + 20, height: this.bounds.height - 20 });
     focus = vi.fn(() => { Window.focused = this; this.emit('focus'); });
     close() {
       let prevented = false;
-      this.emit('close', { preventDefault: () => { prevented = true; } });
+      this.emit('close', { get defaultPrevented() { return prevented; }, preventDefault: () => { prevented = true; } });
       if (!prevented) this.destroy();
     }
     destroy() {
@@ -64,6 +70,7 @@ vi.mock('electron', async () => {
   }
   return {
     BrowserWindow: Window,
+    screen: { getDisplayMatching: () => ({ workArea: { x: -1280, y: 20, width: 1280, height: 700 } }) },
     app: Object.assign(new EventEmitter(), { quit: vi.fn() }),
     dialog: { showMessageBox: vi.fn() },
     ipcMain: {
@@ -116,8 +123,8 @@ function watch(window: BrowserWindow) {
   return events;
 }
 
-async function ready(window: BrowserWindow, id = workspaceId) {
-  const identity = await command(window, { op: 'register', workspaceId: id });
+async function ready(window: BrowserWindow, id = workspaceId, homeStoreId?: string) {
+  const identity = await command(window, { op: 'register', workspaceId: id, homeStoreId });
   await command(window, { op: 'ready' });
   return identity;
 }
@@ -133,13 +140,13 @@ async function ack(window: BrowserWindow, events: TabWindowEvent[], phase: 'prep
   return event;
 }
 
-async function detach() {
-  await ready(home);
+async function detach(homeStoreId?: string) {
+  await ready(home, workspaceId, homeStoreId);
   const result = command(home, { op: 'move', tabs: [tab], target: { kind: 'new' } });
   expect(detached).toBeDefined();
   const child = detached!;
   const events = watch(child);
-  await ready(child);
+  await ready(child, workspaceId, homeStoreId);
   await ack(child, events, 'prepare');
   await ack(child, events, 'apply');
   await ack(child, events, 'commit');
@@ -323,6 +330,16 @@ describe('workspace tab windows', () => {
     expect(detached).toBeUndefined();
   });
 
+  it('validates optional transfer generations before creating a destination', async () => {
+    await ready(home);
+    for (const transferGeneration of [-1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const invalid = { ...tab, instance: { ...tab.instance, transferGeneration } };
+      await expect(command(home, { op: 'move', tabs: [invalid], target: { kind: 'new' } }))
+        .resolves.toEqual({ status: 'rejected' });
+    }
+    expect(openWindow).not.toHaveBeenCalled();
+  });
+
   it('waits for the recipient to finish saving and preserves the source on a failed commit', async () => {
     const child = await detach();
     home.focus();
@@ -381,5 +398,308 @@ describe('workspace tab windows', () => {
       buttons: ['Keep Window Open', 'Close Window'],
     }));
     expect(child.isDestroyed()).toBe(true);
+  });
+});
+
+describe('detached window recovery', () => {
+  let directory: string;
+  const store = 'main';
+  function register(window = home, homeStoreId = store, workspace = workspaceId) {
+    return command(window, { op: 'register', workspaceId: workspace, homeStoreId }) as Promise<TabWindowIdentity>;
+  }
+  function restart(url = page) {
+    broker.dispose();
+    Object.assign(electron.BrowserWindow, { windows: [], focused: null });
+    broker = installWorkspaceTabWindows(bridge, { openWindow, recoveryDirectory: directory });
+    home = makeWindow();
+    (home.webContents as FakeContents).url = url;
+    broker.attach(home, url);
+  }
+  function indexPath() {
+    const names = readdirSync(directory);
+    expect(names).toHaveLength(1);
+    expect(names[0]).toMatch(/^[\da-f]{64}\.json$/);
+    return join(directory, names[0]!);
+  }
+  function readIndex() {
+    const content = readFileSync(indexPath(), 'utf8');
+    expect(content).not.toMatch(/Retained|draft|workbench|file:|writing|main|editor/);
+    return JSON.parse(content);
+  }
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'hudson-electron-index-'));
+    restart();
+  });
+  afterEach(() => {
+    broker.dispose();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('journals the source before destination commit, then switches ownership before release', async () => {
+    const first = await register();
+    await command(home, { op: 'ready' });
+    const movement = command(home, { op: 'move', tabs: [tab], target: { kind: 'new' } });
+    const child = detached!;
+    const events = watch(child);
+    const childId = (await register(child)).windowId;
+    await command(child, { op: 'ready' });
+    await ack(child, events, 'prepare');
+    await ack(child, events, 'apply');
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ event: 'finish', committed: true }));
+    expect(readIndex()).toMatchObject({
+      homeId: first.windowId, windows: [{ id: childId }], owners: { 'tab-1': first.windowId },
+    });
+    await ack(child, events, 'commit');
+    await expect(movement).resolves.toEqual({ status: 'moved' });
+    expect(readIndex().owners).toEqual({ 'tab-1': childId });
+    restart();
+    const restored = await register();
+    expect(restored).toEqual({
+      ...first, recovery: { windowIds: [childId], owners: { 'tab-1': childId } },
+    });
+    // A reload before a successful reconciliation must keep the ownership hints.
+    home.webContents.emit('render-process-gone');
+    expect(await register()).toEqual(restored);
+    await command(home, { op: 'ready' });
+    await expect(command(home, { op: 'move', tabs: [tab], target: { kind: 'new' } }))
+      .resolves.toEqual({ status: 'rejected' });
+    await expect(command(home, { op: 'ready', restoreWindowIds: ['not-enrolled'] })).rejects.toThrow('not_allowed');
+    await expect(command(home, { op: 'ready', restoreWindowIds: [childId, childId] })).rejects.toThrow('not_allowed');
+    expect(readIndex().owners).toEqual({ 'tab-1': childId });
+    expect(openWindow).toHaveBeenCalledTimes(1);
+    await command(home, { op: 'ready', restoreWindowIds: [] });
+    expect(readIndex()).toMatchObject({ windows: [], retiredWindowIds: [childId], owners: { 'tab-1': childId } });
+    expect(openWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains a docked snapshot until a later cold launch confirms the home already has its tabs', async () => {
+    const child = await detach(store);
+    const { windowId: id, homeWindowId } = await register(child);
+    const events = watch(home);
+    const dock = command(child, { op: 'move', tabs: [tab], target: { kind: 'home' } });
+    await ack(home, events, 'prepare');
+    await ack(home, events, 'apply');
+    await ack(home, events, 'commit');
+    expect(await dock).toEqual({ status: 'moved' });
+    await command(child, { op: 'close' });
+    const retired = { retiredWindowIds: [id], owners: { 'tab-1': homeWindowId } };
+    expect(readIndex()).toMatchObject({ ...retired, windows: [] });
+    expect((await register()).recovery).toBeUndefined();
+    await ready(home, 'other-workspace');
+    expect((await register()).recovery).toBeUndefined();
+    restart();
+    expect((await register()).recovery).toEqual({ ...retired, windowIds: [id] });
+    await expect(command(home, { op: 'ready', restoreWindowIds: [id] })).rejects.toThrow('not_allowed');
+    await expect(command(home, { op: 'ready', restoreWindowIds: [], retainRetiredWindowIds: [homeWindowId] }))
+      .rejects.toThrow('not_allowed');
+    await command(home, { op: 'ready', restoreWindowIds: [], retainRetiredWindowIds: [id] });
+    expect(readIndex()).toMatchObject(retired);
+    // A duplicate ready or a live renderer reload cannot certify disk durability.
+    await command(home, { op: 'ready', restoreWindowIds: [] });
+    home.webContents.emit('render-process-gone');
+    expect((await register()).recovery).toBeUndefined();
+    expect(readIndex()).toMatchObject(retired);
+    restart();
+    expect((await register()).recovery).toEqual({ ...retired, windowIds: [id] });
+    await command(home, { op: 'ready', restoreWindowIds: [] });
+    expect(readIndex()).toMatchObject({ windows: [], retiredWindowIds: [], owners: {} });
+    restart();
+    expect((await register()).recovery).toBeUndefined();
+    expect(openWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps backups in retirement order across repeated interrupted launches', async () => {
+    const ids = [];
+    for (let i = 0; i < 2; i++) {
+      const child = await detach(store);
+      ids.push((await register(child)).windowId);
+      await command(child, { op: 'close' });
+    }
+    restart();
+    expect((await register()).recovery?.retiredWindowIds).toEqual(ids);
+    await command(home, { op: 'ready', restoreWindowIds: [], retainRetiredWindowIds: [...ids].reverse() });
+    restart();
+    expect((await register()).recovery?.retiredWindowIds).toEqual(ids);
+  });
+
+  it('reports only other active owners and cancels a superseded transfer before re-registration', async () => {
+    const child = await detach(store);
+    const { windowId: id, homeWindowId } = await register(child);
+    const known = { 'tab-1': id };
+    home.webContents.emit('render-process-gone');
+    expect((await register()).liveOwners).toEqual(known);
+    expect((await register(child)).liveOwners).toBeUndefined();
+    await command(home, { op: 'ready' });
+    const events = watch(child);
+    const moving = command(home, { op: 'move', tabs: [extraTab], target: { kind: 'point', x: 900, y: 100 } });
+    await ack(child, events, 'prepare');
+    await ack(child, events, 'apply');
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ event: 'finish', committed: true }));
+    expect((await register(child)).liveOwners).toEqual({ 'tab-2': homeWindowId });
+    await expect(moving).resolves.toEqual({ status: 'rejected' });
+    expect(events.at(-1)).toMatchObject({ event: 'finish', committed: false });
+    expect((await register()).liveOwners).toEqual(known);
+    await command(child, { op: 'close' });
+    expect((await register()).liveOwners).toBeUndefined();
+  });
+
+  it.each(['beforeunload', 'close'] as const)('reopens previously closed children after a %s veto, then drains manual close', async veto => {
+    const child = await detach(store);
+    const identity = await register(child);
+    const before = home.listenerCount('close');
+    electron.app.emit('before-quit', { preventDefault: vi.fn() });
+    child.close();
+    expect(child.isDestroyed()).toBe(true);
+    if (veto === 'beforeunload') {
+      home.webContents.emit('will-prevent-unload', { defaultPrevented: false });
+    } else {
+      home.once('close', event => event.preventDefault());
+      home.close();
+    }
+    await vi.waitFor(() => expect(openWindow).toHaveBeenCalledTimes(2));
+    expect(home.listenerCount('close')).toBe(before);
+    expect(home.webContents.listenerCount('will-prevent-unload')).toBe(0);
+    const reopened = detached!;
+    expect(await ready(reopened, workspaceId, store)).toEqual(identity);
+    const events = watch(reopened);
+    reopened.close();
+    await vi.waitFor(() => expect(events).toContainEqual({ event: 'return' }));
+    expect(reopened.isDestroyed()).toBe(false);
+  });
+
+  it('respects an overridden beforeunload veto and tears down temporary quit listeners', async () => {
+    const child = await detach(store);
+    electron.app.emit('before-quit', { preventDefault: vi.fn() });
+    child.close();
+    const veto = { defaultPrevented: false };
+    home.webContents.emit('will-prevent-unload', veto);
+    veto.defaultPrevented = true;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(openWindow).toHaveBeenCalledTimes(1);
+    home.close();
+    electron.app.emit('will-quit', {});
+    expect(home.webContents.listenerCount('will-prevent-unload')).toBe(0);
+    expect(home.isDestroyed()).toBe(true);
+  });
+
+  it('retains children through quit, restores safe bounds and focus once, and retires an explicitly closed child', async () => {
+    const child = await detach(store);
+    const events = watch(child);
+    const original = await register(child);
+    child.setBounds({ x: 6000, y: -700, width: 650, height: 1200 });
+    child.focus();
+    const quit = { preventDefault: vi.fn() };
+    electron.app.emit('before-quit', quit);
+    expect(quit.preventDefault).not.toHaveBeenCalled();
+    child.close();
+    home.close();
+    expect(child.isDestroyed()).toBe(true);
+    expect(home.isDestroyed()).toBe(true);
+    expect(events).toHaveLength(0);
+    expect(readIndex().focusedId).toBe(original.windowId);
+    restart();
+    const identity = await register();
+    expect(identity.windowId).toBe(original.homeWindowId);
+    home.focus();
+    const readyBody: TabWindowRequest = { op: 'ready', restoreWindowIds: [original.windowId] };
+    await command(home, readyBody);
+    const restored = detached!;
+    expect(readIndex().owners).toEqual({ 'tab-1': original.windowId });
+    expect(restored).not.toBe(child);
+    expect(restored.getBounds()).toEqual({ x: -650, y: 20, width: 650, height: 700 });
+    expect(restored.focus).toHaveBeenCalledOnce();
+    expect(await register(restored)).toEqual(original);
+    await command(restored, { op: 'ready' });
+    await command(home, readyBody);
+    home.webContents.emit('render-process-gone');
+    expect((await register()).recovery).toBeUndefined();
+    await command(home, { op: 'ready' });
+    expect(openWindow).toHaveBeenCalledTimes(2);
+    const returns = watch(restored);
+    restored.close();
+    await vi.waitFor(() => expect(returns).toContainEqual({ event: 'return' }));
+    expect(restored.isDestroyed()).toBe(false);
+    await command(restored, { op: 'close' });
+    expect(restored.isDestroyed()).toBe(true);
+    restart();
+    expect((await register()).recovery?.retiredWindowIds).toEqual([original.windowId]);
+    await command(home, { op: 'ready', restoreWindowIds: [] });
+    expect(openWindow).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])('defers native child focus until show, retaining family focus %s', async (retainFocus) => {
+    const child = await detach(store);
+    child.focus();
+    restart();
+    const { recovery } = await register();
+    home.focus();
+    openWindow.mockImplementationOnce(() => {
+      detached = makeWindow(800);
+      (detached as FakeWindow).visible = false;
+      return detached;
+    });
+    await command(home, { op: 'ready', restoreWindowIds: recovery!.windowIds });
+    expect(detached!.focus).not.toHaveBeenCalled();
+    if (!retainFocus) makeWindow(1600).focus();
+    (detached as FakeWindow).visible = true;
+    detached!.emit('show');
+    expect(detached!.focus).toHaveBeenCalledTimes(retainFocus ? 1 : 0);
+  });
+
+  it('isolates active homes, documents, workspaces and stores without duplicating an existing family', async () => {
+    const child = await detach(store);
+    const original = await register(child);
+    const other = makeWindow(1600);
+    broker.attach(other, page);
+    await expect(register(other)).rejects.toThrow('not_allowed');
+    await expect(register(child, 'another')).rejects.toThrow('not_allowed');
+    expect((await register(home, 'another')).windowId).not.toBe(original.homeWindowId);
+    await expect(register(other)).rejects.toThrow('not_allowed');
+    expect((await register(home, store, 'other-workspace')).windowId).not.toBe(original.homeWindowId);
+    expect(await register()).toEqual({
+      windowId: original.homeWindowId, homeWindowId: original.homeWindowId, detached: false,
+      liveOwners: { 'tab-1': original.windowId },
+    });
+    await command(home, { op: 'ready' });
+    expect(openWindow).toHaveBeenCalledTimes(1);
+    restart(page + '?alternate');
+    expect((await register()).recovery).toBeUndefined();
+    restart(page + '#home');
+    expect((await register()).recovery?.windowIds).toEqual([original.windowId]);
+  });
+
+  it('keeps the source when the index becomes unwritable before transfer and cleans up the child', async () => {
+    await ready(home, workspaceId, store);
+    const movement = command(home, { op: 'move', tabs: [tab], target: { kind: 'new' } });
+    const child = detached!;
+    const events = watch(child);
+    await ready(child, workspaceId, store);
+    await ack(child, events, 'prepare');
+    const backup = directory + '-moved';
+    renameSync(directory, backup);
+    writeFileSync(directory, 'Unavailable');
+    try {
+      await ack(child, events, 'apply');
+      await expect(movement).resolves.toEqual({ status: 'rejected' });
+      expect(events.at(-1)).toMatchObject({ event: 'finish', committed: false });
+      expect(events).not.toContainEqual(expect.objectContaining({ event: 'finish', committed: true }));
+      expect(child.isDestroyed()).toBe(true);
+      expect(home.isDestroyed()).toBe(false);
+    } finally {
+      rmSync(directory);
+      renameSync(backup, directory);
+    }
+  });
+
+  it('refuses corrupt metadata without replacing it and uses no index without a store', async () => {
+    await detach();
+    expect(readdirSync(directory)).toEqual([]);
+    restart();
+    await register();
+    const file = indexPath();
+    writeFileSync(file, '{"version":1,"homeId":"../../other"}');
+    restart();
+    await expect(register()).rejects.toThrow('not_allowed');
+    expect(readFileSync(file, 'utf8')).toBe('{"version":1,"homeId":"../../other"}');
   });
 });

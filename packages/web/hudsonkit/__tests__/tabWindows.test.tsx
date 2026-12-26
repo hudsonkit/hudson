@@ -6,7 +6,7 @@ import { WEB_ADAPTER } from '../src/platform/defaults';
 import type { PlatformHostChannel } from '../src/platform/types';
 import type { HudsonApp } from '../src/types/app';
 import type { OpenTabRequest, TabStore } from '../src/types/tabs';
-import { WORKSPACE_TAB_WINDOWS_CHANNEL, type TabWindowEvent, type TabWindowRequest } from '../src/types/tabWindows';
+import { WORKSPACE_TAB_WINDOWS_CHANNEL, type TabWindowEvent, type TabWindowIdentity, type TabWindowRequest } from '../src/types/tabWindows';
 import { TabArea } from '../src/workspace/tabs/TabArea';
 import { useTab, type TabsHandle } from '../src/workspace/tabs/controller';
 import { createLayout } from '../src/workspace/tabs/layout';
@@ -40,7 +40,7 @@ const editor: HudsonApp = {
 const unsupported: HudsonApp = { ...editor, id: 'unsupported', name: 'Unsupported', tab: {} };
 const apps = [editor, unsupported];
 
-function makeHost() {
+function makeHost(recovery?: TabWindowIdentity['recovery']) {
   const listeners = new Map<string, (event: TabWindowEvent) => void>();
   const acknowledgments = new Map<string, boolean>();
   const replies = new Map<string, (accepted: boolean) => void>();
@@ -48,6 +48,7 @@ function makeHost() {
   let sequence = 0;
   const host = {
     operations,
+    liveOwners: undefined as TabWindowIdentity['liveOwners'],
     reject: false,
     rejectCommit: false,
     beforeApply: undefined as undefined | (() => void),
@@ -66,7 +67,8 @@ function makeHost() {
           const request = body as TabWindowRequest;
           operations.push({ window, request });
           switch (request.op) {
-            case 'register': return { windowId: window, homeWindowId: 'home', detached: window !== 'home' };
+            case 'register': return { windowId: window, homeWindowId: 'home', detached: window !== 'home',
+              recovery: window === 'home' ? recovery : undefined, liveOwners: host.liveOwners };
             case 'ack':
               acknowledgments.set(`${request.transferId}:${request.phase}`, request.accepted);
               replies.get(`${request.transferId}:${request.phase}`)?.(request.accepted && !host.rejectCommit);
@@ -302,6 +304,263 @@ describe('native tab-window transfer', () => {
     expect(home.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['home-2', 'home-3']);
     expect(child.ref.current!.tabs[0]!.active).toBe(true);
     expect(closed).not.toHaveBeenCalledWith('home-1');
+  });
+
+  const recoveryKey = (windowId: string) => ({ workspaceId: 'shared', windowId });
+  const savedTabs = (ids: string[], draft: string) => ({
+    instances: ids.map(instanceId => ({ instanceId, appId: 'editor', params: { draft } })),
+    layout: createLayout(() => 'group', ids), recentlyClosed: [],
+  });
+
+  it.each(['home', 'child'])('reconciles a %s renderer restart against live owners before ready', async id => {
+    const store = createMemoryTabStore();
+    const owner = id === 'home' ? 'child' : 'home';
+    const local = recoveryKey(id === 'home' ? 'custom' : id);
+    const other = recoveryKey(owner === 'home' ? 'custom' : owner);
+    await store.save(local, savedTabs(['copy', 'only'], 'original'));
+    await store.save(other, savedTabs(['copy'], 'latest'));
+    const host = makeHost();
+    host.liveOwners = { copy: owner, only: owner };
+    const window = renderWindow(host, id, { store, windowId: 'custom' });
+    await waitFor(() => expect(host.operations).toContainEqual({ window: id, request: { op: 'ready' } }));
+    expect(window.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['only']);
+    expect(store.snapshot(local)?.instances.map(tab => tab.instanceId)).toEqual(['only']);
+    expect(store.snapshot(other)?.instances[0]?.params).toEqual({ draft: 'latest' });
+  });
+
+  it.each(['home', 'child'])('recovers the %s copy across an interrupted move before opening windows', async owner => {
+    const store = createMemoryTabStore();
+    await store.save(recoveryKey('custom'), savedTabs(['copy', 'peer'], 'original'));
+    await store.save(recoveryKey('child'), {
+      ...savedTabs(['copy'], 'transferred'),
+      hostState: { 'hudson.tabReturns.v1': { copy: { windowId: 'home', groupId: 'group', before: 'peer', index: 0 } } },
+    });
+    const host = makeHost({ windowIds: ['child', 'empty'], owners: { copy: owner } });
+    const home = renderWindow(host, 'home', { store, windowId: 'custom' });
+    await waitFor(() => expect(host.operations).toContainEqual({
+      window: 'home', request: { op: 'ready', restoreWindowIds: owner === 'child' ? ['child'] : [] },
+    }));
+    expect(host.operations[0]?.request).toMatchObject({ op: 'register', homeStoreId: 'custom' });
+    expect(home.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(owner === 'child' ? ['peer'] : ['copy', 'peer']);
+    expect(store.snapshot(recoveryKey('child'))?.instances.map(tab => tab.instanceId)).toEqual(owner === 'child' ? ['copy'] : []);
+    if (owner === 'child') {
+      const child = renderWindow(host, 'child', { store, windowId: 'custom' });
+      expect(await child.queries.findByRole('textbox')).toHaveValue('transferred');
+      act(() => expect(child.ref.current!.runCommand('tabs.dock-back')).toBe(true));
+      await waitFor(() => expect(home.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['copy', 'peer']));
+    }
+  });
+
+  it('retains the only surviving copy even with a stale owner and missing home', async () => {
+    const store = createMemoryTabStore();
+    await store.save(recoveryKey('child'), savedTabs(['only'], 'draft'));
+    const host = makeHost({ windowIds: ['child'], owners: { only: 'home' } });
+    const home = renderWindow(host, 'home', { store });
+    await waitFor(() => expect(host.operations).toContainEqual({
+      window: 'home', request: { op: 'ready', restoreWindowIds: ['child'] },
+    }));
+    expect(home.ref.current!.tabs).toHaveLength(0);
+    expect(store.snapshot(recoveryKey('child'))?.instances[0]?.params).toEqual({ draft: 'draft' });
+  });
+
+  it.each([false, true])('preserves the newest draft after crashes on tear-off and return (Home flushed: %s)', async flushed => {
+    const store = createMemoryTabStore();
+    const homeKey = recoveryKey('main');
+    const childKey = recoveryKey('child');
+    const initial = savedTabs(['note', 'peer'], '');
+    await store.save(homeKey, initial);
+    const host = makeHost();
+    const home = renderWindow(host, 'home', { store });
+    const child = renderWindow(host, 'child', { store });
+    const draft = await home.queries.findByRole('textbox');
+    await child.queries.findByRole('tablist');
+    fireEvent.change(draft, { target: { value: 'tear-off draft' } });
+    act(() => expect(home.ref.current!.runCommand('tabs.detach')).toBe(true));
+    await waitFor(() => expect(home.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['peer']));
+    const detached = store.snapshot(childKey)!;
+    expect(detached.instances[0]).toMatchObject({ transferGeneration: 1, params: { draft: 'tear-off draft' } });
+    home.unmount();
+    child.unmount();
+
+    // Simulate losing the source removal at the first crash.
+    await store.save(homeKey, initial);
+    const firstRestart = makeHost({ windowIds: ['child'], owners: { note: 'child' } });
+    const repaired = renderWindow(firstRestart, 'home', { store });
+    await waitFor(() => expect(repaired.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['peer']));
+    const reopened = renderWindow(firstRestart, 'child', { store });
+    const edited = await reopened.queries.findByRole('textbox');
+    expect(edited).toHaveValue('tear-off draft');
+    fireEvent.change(edited, { target: { value: 'new Home draft' } });
+    act(() => expect(reopened.ref.current!.runCommand('tabs.dock-back')).toBe(true));
+    await waitFor(() => expect(reopened.ref.current!.tabs).toHaveLength(0));
+    const returned = store.snapshot(homeKey)!;
+    expect(returned.instances.find(tab => tab.instanceId === 'note')).toMatchObject({
+      transferGeneration: 2, params: { draft: 'new Home draft' },
+    });
+    repaired.unmount();
+    reopened.unmount();
+
+    // The native close committed. Chromium may still have the original
+    // pre-tear-off Home plus the freshly captured (now retired) child.
+    await store.save(homeKey, flushed ? returned : initial);
+    await store.save(childKey, detached);
+    const secondRestart = makeHost({ windowIds: ['child'], retiredWindowIds: ['child'], owners: { note: 'home' } });
+    const recovered = renderWindow(secondRestart, 'home', { store });
+    await waitFor(() => expect(secondRestart.operations).toContainEqual({
+      window: 'home', request: { op: 'ready', restoreWindowIds: [], ...(!flushed && { retainRetiredWindowIds: ['child'] }) },
+    }));
+    expect(recovered.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['note', 'peer']);
+    expect(recovered.queries.getByRole('textbox')).toHaveValue(flushed ? 'new Home draft' : 'tear-off draft');
+    expect(store.snapshot(childKey)?.instances).toHaveLength(flushed ? 0 : 1);
+    expect(store.snapshot(homeKey)?.instances.find(tab => tab.instanceId === 'note')?.transferGeneration).toBe(flushed ? 2 : 1);
+  });
+
+  it.each([1, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])('does not overwrite Home with a tied or invalid generation %s', async value => {
+    const store = createMemoryTabStore();
+    for (const [id, generation] of [['main', 1], ['retired', value]] as const) {
+      const saved = savedTabs(['copy'], id);
+      await store.save(recoveryKey(id), { ...saved, instances: [{ ...saved.instances[0]!, transferGeneration: generation }] });
+    }
+    const host = makeHost({ windowIds: ['retired'], retiredWindowIds: ['retired'], owners: { copy: 'home' } });
+    const home = renderWindow(host, 'home', { store });
+    expect(await home.queries.findByRole('textbox')).toHaveValue('main');
+    expect(store.snapshot(recoveryKey('retired'))?.instances).toEqual([]);
+  });
+
+  it('returns retired survivors to Home once, keeping a backup until a cold load confirms the write', async () => {
+    const store = createMemoryTabStore();
+    const homeKey = recoveryKey('custom');
+    const retired = recoveryKey('retired');
+    await store.save(homeKey, {
+      ...savedTabs(['a', 'd'], 'current'),
+      hostState: { 'hudson.tabHomeOrder.v1': {
+        'group:group': { windowId: 'home', order: ['a', 'b', 'c', 'd'], away: ['b', 'c'] },
+      } },
+    });
+    await store.save(recoveryKey('live'), savedTabs(['live-copy'], 'latest'));
+    const backup = {
+      ...savedTabs(['c', 'b', 'a', 'live-copy'], 'draft'),
+      hostState: { 'hudson.tabReturns.v1': {
+        b: { windowId: 'home', groupId: 'group', before: 'd' },
+        c: { windowId: 'home', groupId: 'group', before: 'd' },
+      } },
+    };
+    await store.save(retired, backup);
+    const recovery = { windowIds: ['retired', 'live'], retiredWindowIds: ['retired'], owners: { a: 'retired', b: 'home' } };
+    const host = makeHost(recovery);
+    const home = renderWindow(host, 'home', { store, windowId: 'custom' });
+    await waitFor(() => expect(host.operations).toContainEqual({
+      window: 'home', request: { op: 'ready', restoreWindowIds: ['live'], retainRetiredWindowIds: ['retired'] },
+    }));
+    expect(home.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['a', 'b', 'c', 'd']);
+    expect(home.ref.current!.tabs.find(tab => tab.active)?.instanceId).toBe('a');
+    expect(home.queries.getByRole('textbox')).toHaveValue('current');
+    expect(store.snapshot(homeKey)?.instances.find(tab => tab.instanceId === 'b')?.params).toEqual({ draft: 'draft' });
+    expect(store.snapshot(homeKey)?.hostState).not.toHaveProperty(['hudson.tabHomeOrder.v1']);
+    expect(store.snapshot(retired)).toEqual(backup);
+    home.unmount();
+
+    const restarted = makeHost(recovery);
+    const next = renderWindow(restarted, 'home', { store, windowId: 'custom' });
+    await waitFor(() => expect(restarted.operations).toContainEqual({
+      window: 'home', request: { op: 'ready', restoreWindowIds: ['live'] },
+    }));
+    expect(next.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['a', 'b', 'c', 'd']);
+    expect(store.snapshot(retired)?.instances).toEqual([]);
+    expect(store.snapshot(recoveryKey('live'))?.instances[0]?.params).toEqual({ draft: 'latest' });
+  });
+
+  it('recreates missing Home and its dock without seeding defaults or opening the retired child', async () => {
+    const store = createMemoryTabStore();
+    const child = savedTabs(['main-tab', 'bottom-tab'], 'only surviving draft');
+    if (child.layout.root.type === 'group') child.layout.root.active = 'bottom-tab';
+    await store.save(recoveryKey('retired'), {
+      ...child, hostState: { 'hudson.tabReturns.v1': {
+        'bottom-tab': { windowId: 'home', groupId: 'lost', dock: 'bottom', before: null },
+      } },
+    });
+    const host = makeHost({ windowIds: ['retired'], retiredWindowIds: ['retired'], owners: {} });
+    const home = renderWindow(host, 'home', { store });
+    await waitFor(() => expect(host.operations).toContainEqual({
+      window: 'home', request: { op: 'ready', restoreWindowIds: [], retainRetiredWindowIds: ['retired'] },
+    }));
+    expect(home.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['main-tab', 'bottom-tab']);
+    const saved = store.snapshot(recoveryKey('main'))!;
+    expect(saved.layout.docks.bottom?.group.active).toBe('bottom-tab');
+    expect(saved.layout.focusedGroup).toBe(saved.layout.docks.bottom?.group.id);
+    expect(saved.instances[1]?.params).toEqual({ draft: 'only surviving draft' });
+  });
+
+  it('honors newer drafts and deliberate closes after a second detach before backup pruning', async () => {
+    const store = createMemoryTabStore();
+    const older = savedTabs(['draft', 'closed', 'other'], 'older');
+    await store.save(recoveryKey('older'), older);
+    await store.save(recoveryKey('newer'), savedTabs(['draft'], 'newer'));
+    await store.save(recoveryKey('last'), {
+      ...savedTabs([], ''),
+      recentlyClosed: [{ instance: older.instances[1]!, from: { group: 'group', index: 1 } }],
+    });
+    const retired = ['older', 'newer', 'last'];
+    const host = makeHost({ windowIds: retired, retiredWindowIds: retired, owners: { draft: 'home' } });
+    const home = renderWindow(host, 'home', { store });
+    await waitFor(() => expect(host.operations).toContainEqual({
+      window: 'home', request: { op: 'ready', restoreWindowIds: [], retainRetiredWindowIds: retired },
+    }));
+    expect(home.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['draft', 'other']);
+    expect(home.queries.getByRole('textbox')).toHaveValue('newer');
+  });
+
+  it('does not resurrect a tab explicitly closed in Home while a retired backup remains', async () => {
+    const store = createMemoryTabStore();
+    const backup = savedTabs(['closed'], 'stale');
+    await store.save(recoveryKey('retired'), backup);
+    await store.save(recoveryKey('main'), {
+      ...savedTabs(['open'], 'current'),
+      recentlyClosed: [{ instance: backup.instances[0]!, from: { group: 'group', index: 0 } }],
+    });
+    const host = makeHost({ windowIds: ['retired'], retiredWindowIds: ['retired'], owners: {} });
+    const home = renderWindow(host, 'home', { store });
+    await waitFor(() => expect(host.operations).toContainEqual({
+      window: 'home', request: { op: 'ready', restoreWindowIds: [] },
+    }));
+    expect(home.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['open']);
+    expect(store.snapshot(recoveryKey('retired'))?.instances).toEqual([]);
+  });
+
+  it('preserves retired backups and defers manifest confirmation if saving Home fails', async () => {
+    const memory = createMemoryTabStore();
+    const retired = recoveryKey('retired');
+    const backup = savedTabs(['last'], 'only copy');
+    await memory.save(retired, backup);
+    const store: TabStore = { load: memory.load, async save() { throw new Error('disk full'); } };
+    const host = makeHost({ windowIds: ['retired'], retiredWindowIds: ['retired'], owners: {} });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      renderWindow(host, 'home', { store });
+      await waitFor(() => expect(host.operations).toContainEqual({ window: 'home', request: { op: 'ready' } }));
+      expect(errors).toHaveBeenCalled();
+      expect(memory.snapshot(retired)).toEqual(backup);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('leaves the manifest pending if a child is unreadable', async () => {
+    const store = createMemoryTabStore();
+    await store.save(recoveryKey('main'), savedTabs(['copy'], 'original'));
+    const child = savedTabs(['copy'], 'other');
+    await store.save(recoveryKey('child'), { ...child, layout: { ...child.layout, version: 2 as 1 } });
+    const host = makeHost({ windowIds: ['child'], owners: { copy: 'child' } });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const home = renderWindow(host, 'home', { store });
+      expect(await home.queries.findByRole('textbox')).toHaveValue('original');
+      await waitFor(() => expect(host.operations).toContainEqual({ window: 'home', request: { op: 'ready' } }));
+      expect(errors).toHaveBeenCalled();
+      expect(store.snapshot(recoveryKey('child'))?.layout.version).toBe(2);
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it('loads the existing main layout, isolates detached storage, and saves the original workspace across a scope switch', async () => {
