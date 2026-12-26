@@ -114,6 +114,8 @@ export interface TabsControllerOptions {
   cycleScope?: TabCycleScope;
   /** Opens a tab switcher; the `tabs.switch` command calls it. */
   onSwitch?: () => void;
+  /** Toggles the host's command palette, when available. */
+  onTogglePalette?: () => void;
   /** Injected for tests. */
   newGroupId?: NewId;
   newInstanceId?: (appId: string) => string;
@@ -252,6 +254,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     cycleScope = 'workspace',
     initialTabs,
     onSwitch,
+    onTogglePalette,
   } = options;
   const workspaceId = options.storeKey?.workspaceId ?? 'default';
   const windowId = options.storeKey?.windowId ?? 'main';
@@ -284,11 +287,11 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   // stateRef is also advanced inside `update`, so callbacks in the same tick see the newest state.
   const stateRef = useRef(state);
   const appsRef = useRef(apps);
-  const optsRef = useRef({ initialTabs, onSwitch, newGroupId, newInstanceId, selectTarget, cycleScope });
+  const optsRef = useRef({ initialTabs, onSwitch, onTogglePalette, pendingClose, newGroupId, newInstanceId, selectTarget, cycleScope });
   useIsomorphicLayoutEffect(() => {
     stateRef.current = state;
     appsRef.current = apps;
-    optsRef.current = { initialTabs, onSwitch, newGroupId, newInstanceId, selectTarget, cycleScope };
+    optsRef.current = { initialTabs, onSwitch, onTogglePalette, pendingClose, newGroupId, newInstanceId, selectTarget, cycleScope };
   });
 
   const holdsRef = useRef(new Map<string, Map<symbol, string>>());
@@ -524,7 +527,12 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       const layout = stateRef.current.ws.layout;
       const current = focusedTabId();
       const { cycleScope: scope, selectTarget: target } = optsRef.current;
+      if (optsRef.current.pendingClose) return false;
       switch (command) {
+        case 'palette.toggle':
+          if (!optsRef.current.onTogglePalette) return false;
+          optsRef.current.onTogglePalette();
+          return true;
         case 'tabs.close':
           if (current) close(current);
           return true;
@@ -551,7 +559,8 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
           return true;
         }
         case 'tabs.switch':
-          optsRef.current.onSwitch?.();
+          if (!optsRef.current.onSwitch) return false;
+          optsRef.current.onSwitch();
           return true;
         case 'tabs.open': {
           const a = (args ?? {}) as { request?: OpenTabRequest; options?: OpenTabOptions } & Partial<OpenTabRequest>;
@@ -578,6 +587,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     const layout = state.ws.layout;
     const hasTab = !!(findGroup(layout, layout.focusedGroup)?.active);
     const entries: Array<[id: string, label: string, enabled: boolean]> = [
+      ['tabs.switch', 'Switch Tab…', !!onSwitch && tabs.length > 0],
       ['tabs.close', 'Close Tab', hasTab],
       ['tabs.reopen', 'Reopen Closed Tab', state.ws.recentlyClosed.length > 0],
       ['tabs.next', 'Next Tab', tabs.length > 1],
@@ -586,7 +596,6 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       ['tabs.split-below', 'Move Tab to Split Below', hasTab],
       ['tabs.dock.right', layout.docks.right?.visible ? 'Hide Right Dock' : 'Show Right Dock', !!layout.docks.right],
       ['tabs.dock.bottom', layout.docks.bottom?.visible ? 'Hide Bottom Dock' : 'Show Bottom Dock', !!layout.docks.bottom],
-      ['tabs.switch', 'Switch Tab…', !!onSwitch && tabs.length > 0],
     ];
     const list = entries
       .filter(([, , enabled]) => enabled)

@@ -101,11 +101,14 @@ export interface TabAreaViewProps
     'keyBindings' | 'emptyState' | 'activities' | 'stripActions' | 'compactBelow' | 'lifecycle' | 'lifecycleClock' | 'className'
   > {
   controller: TabsController;
+  /** The shell preserves the keyboard owner across palette mode changes. */
+  paletteFocus?: 'open' | 'commit' | 'app' | 'cancel';
 }
 
 /** Renders a controller. TabShell uses this with a controller it owns. */
 export function TabAreaView({
   controller,
+  paletteFocus,
   keyBindings = false,
   emptyState,
   activities: activityBridge,
@@ -196,9 +199,10 @@ export function TabAreaView({
     if (!bridge) return;
     return bridge.subscribe((command, args) => {
       if (command === 'app.quit' || command === 'app.will-quit') flush();
-      else if (command.startsWith('tabs.')) runCommand(command, args);
+      else if (command === 'palette.toggle' || command === 'tabs.switch') runCommand(command, args);
+      else if (command.startsWith('tabs.') && paletteFocus !== 'open') runCommand(command, args);
     });
-  }, [flush, platform.commands, runCommand]);
+  }, [flush, platform.commands, runCommand, paletteFocus]);
 
   const bindings = useMemo<CommandOption[]>(() => {
     if (!keyBindings || platform.commands) return [];
@@ -207,7 +211,7 @@ export function TabAreaView({
       .filter(([, chord]) => !!chord)
       .map(([id, chord]) => ({ id, label: id, shortcut: chord, action: () => runCommand(id) }));
   }, [keyBindings, platform.commands, runCommand]);
-  useCommandShortcuts(bindings, { enabled: bindings.length > 0 });
+  useCommandShortcuts(bindings, { enabled: bindings.length > 0 && !controller.pendingClose && paletteFocus !== 'open' });
 
   // On the web, held session work gets the browser's leave prompt (§7).
   const heldWork = api.heldWork;
@@ -249,6 +253,8 @@ export function TabAreaView({
   // Restore once, after the selected panel has a box. A delayed store read
   // must never take the cursor from an editor or an already focused guest.
   const restoredFocus = useRef(false);
+  const selectedId = findGroup(layout, focusedGroupId)?.active;
+  const measured = rects.has(focusedGroupId);
   useLayoutEffect(() => {
     if (!controller.restored) {
       restoredFocus.current = false;
@@ -257,22 +263,64 @@ export function TabAreaView({
     const root = rootRef.current;
     if (!root || restoredFocus.current) return;
     const doc = root.ownerDocument;
-    const active = findGroup(layout, focusedGroupId)?.active;
-    if (!active || doc.activeElement !== doc.body || controller.pendingClose) {
+    if (!selectedId || doc.activeElement !== doc.body || controller.pendingClose || paletteFocus === 'open') {
       restoredFocus.current = true;
       return;
     }
-    if (!rects.has(focusedGroupId)) return;
+    if (!measured) return;
     restoredFocus.current = true;
-    const panel = Array.from(root.querySelectorAll<HTMLElement>('[data-tab-panel]')).find(
-      (p) => p.dataset.tabPanel === active && !p.hidden && p.closest('[data-tab-area]') === root,
-    );
-    const target = panel?.querySelector<HTMLElement>('[data-hudson-restore-focus]');
-    if (target && target.closest('[data-tab-area]') === root && !target.closest('[inert], [hidden]')) {
-      target.focus({ preventScroll: true });
+    return focusPanel(root, selectedId, false);
+  }, [controller.restored, controller.pendingClose, paletteFocus, selectedId, measured]);
+
+  // Capture before the palette focuses its input. A switch between search
+  // and commands keeps the original owner. Wait for a newly opened dock's
+  // first measurement before handing the keyboard to its destination.
+  const paletteOrigin = useRef<{
+    element: Element | null;
+    group: string;
+    tab: string | null | undefined;
+    hadConfirmation: boolean;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const doc = root.ownerDocument;
+    if (paletteFocus === 'open') {
+      paletteOrigin.current ??= {
+        element: doc.activeElement, group: focusedGroupId, tab: selectedId, hadConfirmation: false,
+      };
+      return;
     }
-    if (doc.activeElement === doc.body) focusTabButton(root, active);
-  }, [controller.restored, controller.pendingClose, layout, focusedGroupId, rects]);
+    const origin = paletteOrigin.current;
+    if (!origin) return;
+    if (controller.pendingClose) {
+      origin.hadConfirmation = true;
+      return;
+    }
+    paletteOrigin.current = null;
+    if (doc.activeElement !== doc.body) return;
+    const previous = origin.element;
+    // An app action can navigate while leaving the old split visible.
+    // Restoring that editor would silently reactivate the wrong group.
+    const stayed = origin.group === focusedGroupId && origin.tab === selectedId;
+    const returnToOrigin = paletteFocus === 'cancel' || (stayed && (paletteFocus === 'app' || origin.hadConfirmation));
+    if (returnToOrigin && previous instanceof HTMLElement &&
+        previous !== doc.body && previous.isConnected && !previous.closest('[inert], [hidden], [aria-hidden="true"]')) {
+      previous.dataset.hudsonReturningFocus = '';
+      try {
+        previous.focus({ preventScroll: true });
+      } finally {
+        delete previous.dataset.hudsonReturningFocus;
+      }
+      if (doc.activeElement !== doc.body) return;
+    }
+    if (!selectedId) return;
+    if (!measured) {
+      paletteOrigin.current = origin;
+      return;
+    }
+    return focusPanel(root, selectedId, true);
+  }, [paletteFocus, controller.pendingClose, focusedGroupId, selectedId, measured]);
 
   // Listen for a real close while a tab or its pane owns focus. A move may
   // also remove the button from the DOM, but never runs onClose.
@@ -541,7 +589,54 @@ interface Rect {
 
 function focusTabButton(root: HTMLElement, id: string) {
   const buttons = root.querySelectorAll<HTMLElement>('[data-tab-id][aria-selected="true"]');
-  Array.from(buttons).find((b) => b.dataset.tabId === id && b.closest('[data-tab-area]') === root)?.focus();
+  const button = Array.from(buttons).find((b) => b.dataset.tabId === id && b.closest('[data-tab-area]') === root);
+  button?.focus();
+  return button;
+}
+
+function focusPanel(root: HTMLElement, active: string, command: boolean) {
+  const doc = root.ownerDocument;
+  const panel = Array.from(root.querySelectorAll<HTMLElement>('[data-tab-panel]')).find(
+    (p) => p.dataset.tabPanel === active && !p.hidden && p.closest('[data-tab-area]') === root,
+  );
+  const selectors = command
+    ? ['[data-hudson-command-focus]', '[data-hudson-restore-focus]']
+    : ['[data-hudson-restore-focus]'];
+  const focusMarked = () => {
+    const before = doc.activeElement;
+    for (const selector of selectors) {
+      const target = panel?.querySelector<HTMLElement>(selector);
+      if (target && target.closest('[data-tab-area]') === root && !target.closest('[inert], [hidden], [aria-hidden="true"]')) {
+        target.focus({ preventScroll: true });
+        if (doc.activeElement !== before) return true;
+      }
+    }
+    return false;
+  };
+  if (focusMarked()) return;
+  const fallback = focusTabButton(root, active);
+  if (!panel || typeof MutationObserver === 'undefined') return;
+
+  // A measured panel can still be showing its Suspense fallback. Hand off
+  // once when the target mounts, unless the user has already taken control.
+  const waiting = () => doc.activeElement === fallback || doc.activeElement === doc.body;
+  if (!waiting()) return;
+  const events = new AbortController();
+  const observer = new MutationObserver(() => {
+    if (!panel.isConnected || panel.hidden || !waiting() || focusMarked()) stop();
+  });
+  function stop() {
+    observer.disconnect();
+    events.abort();
+  }
+  observer.observe(panel, {
+    subtree: true, childList: true,
+    attributeFilter: ['data-hudson-command-focus', 'data-hudson-restore-focus', 'disabled', 'hidden', 'inert', 'aria-hidden'],
+  });
+  for (const event of ['focusin', 'keydown', 'pointerdown', 'beforeinput']) {
+    doc.addEventListener(event, stop, { capture: true, signal: events.signal });
+  }
+  return stop;
 }
 
 function sameRects(a: ReadonlyMap<string, Rect>, b: ReadonlyMap<string, Rect>): boolean {

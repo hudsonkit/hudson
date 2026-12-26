@@ -27,9 +27,20 @@ export const TAB_MENU_COMMANDS: readonly HudsonMenuCommand[] = [
   })),
 ];
 
+/**
+ * Opt in when the page uses TabShell, which owns the palette and tab search.
+ * AppKit routes these even when a browser guest has focus. On other platforms
+ * TabShell handles Ctrl shortcuts in the renderer so terminal Ctrl+P survives.
+ */
+export const TAB_SHELL_MENU_COMMANDS: readonly HudsonMenuCommand[] = [
+  ...TAB_MENU_COMMANDS,
+  { label: 'Command Palette…', command: 'palette.toggle', accelerator: process.platform === 'darwin' ? 'Cmd+Shift+P' : undefined },
+  { label: 'Search Tabs…', command: 'tabs.switch', accelerator: process.platform === 'darwin' ? 'Cmd+P' : undefined },
+];
+
 export interface HudsonMenuOptions {
   bridge: HudsonBridge;
-  /** Commands for a Tabs menu. Default TAB_MENU_COMMANDS; pass [] for none. */
+  /** Commands for a Tabs menu. Default TAB_MENU_COMMANDS. Use TAB_SHELL_MENU_COMMANDS with TabShell, or [] for none. */
   tabCommands?: readonly HudsonMenuCommand[];
   /** Extra top-level menus, placed before Window. */
   menus?: MenuItemConstructorOptions[];

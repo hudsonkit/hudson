@@ -36,6 +36,6 @@ export type { HudsonBrowser, HudsonBrowserOptions, HudsonDebuggerLease } from '.
 export { HUDSON_BROWSER_RELAY_VERSION, serveBrowserRelay } from './browser-relay';
 export type { HudsonBrowserRelay, HudsonBrowserRelayInfo, HudsonBrowserRelayOptions } from './browser-relay';
 export { clampGrabPayload, GRAB_BUDGET, looksSecret, stripUrl } from './grab';
-export { hudsonMenuTemplate, installHudsonMenu, TAB_MENU_COMMANDS } from './menu';
+export { hudsonMenuTemplate, installHudsonMenu, TAB_MENU_COMMANDS, TAB_SHELL_MENU_COMMANDS } from './menu';
 export type { HudsonMenuCommand, HudsonMenuOptions } from './menu';
 export { quitWhenWindowsClose } from './lifecycle';

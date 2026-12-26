@@ -1,0 +1,21 @@
+{
+  "shortcuts": [
+    { "id": "palette.toggle", "shortcut": "Mod+Shift+P" },
+    { "id": "tabs.switch", "shortcut": "Mod+P" }
+  ],
+  "matches": [
+    { "query": "", "label": "New Browser Tab", "expected": true },
+    { "query": "   ", "label": "New Browser Tab", "expected": true },
+    { "query": "  tab   BROw  ", "label": "New Browser Tab", "expected": true },
+    { "query": "MÉM note", "label": "Notes — Mémo", "expected": true },
+    { "query": "new notes", "label": "New Browser Tab", "expected": false },
+    { "query": "[a]", "label": "Alpha", "expected": false }
+  ],
+  "moves": [
+    { "count": 0, "index": 0, "delta": -1, "expected": 0 },
+    { "count": 1, "index": 0, "delta": 1, "expected": 0 },
+    { "count": 4, "index": 1, "delta": 1, "expected": 2 },
+    { "count": 4, "index": 0, "delta": -1, "expected": 3 },
+    { "count": 4, "index": 3, "delta": 1, "expected": 0 }
+  ]
+}

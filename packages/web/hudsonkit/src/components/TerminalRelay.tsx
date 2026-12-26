@@ -881,11 +881,15 @@ function TerminalRelayInner({
     ));
     const selectedTab = instanceId && owner?.getAttribute('data-tab-id') === instanceId
       && owner.closest('[data-tab-area]') === el.closest('[data-tab-area]');
+    const canFocus = ready && status === 'connected' && !inputBlocked;
+    // Re-selecting an already visible tab from the palette does not trigger
+    // a visibility transition. Expose its live textarea as the input target.
+    termRef.current?.textarea?.toggleAttribute('data-hudson-command-focus', canFocus);
     const action = terminalFocusAction({
       visible,
       active,
       ownsFocus: el.contains(owner),
-      requestFocus: ready && status === 'connected' && !inputBlocked
+      requestFocus: canFocus
         && (!owner || owner === doc.body || !!selectedTab || !!selectedDrawer),
     });
     if (action === 'release' && owner instanceof HTMLElement) owner.blur();

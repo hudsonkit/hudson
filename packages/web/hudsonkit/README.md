@@ -111,6 +111,33 @@ function AdminApp() {
 - **createHudsonCache** - typed cache with TTL, stale-while-revalidate, in-flight dedupe, tags, and optional local/session storage
 - **chrome** - Design tokens and styling constants
 
+### Commands and tab search
+
+`TabShell` routes shortcuts, palette choices and menu commands through the same
+window's tab controller. Use `tabs.current?.runCommand('palette.toggle')` for
+commands or `tabs.current?.runCommand('tabs.switch')` for open tabs. The
+`WORKSPACE_COMMAND_SHORTCUTS` export from `hudsonkit/workspace` lists both bindings.
+
+| Action | macOS | Other platforms |
+| --- | --- | --- |
+| Toggle the command palette | ⌘⇧P | Ctrl+Shift+P |
+| Search open tabs, including hidden docks | ⌘P | Ctrl+P |
+
+The page also accepts Mod+K for commands. A plain web page keeps Print unless
+you enable tab `keyBindings`. In Electron, opt in to the native menu with
+`installHudsonMenu({ bridge, tabCommands: TAB_SHELL_MENU_COMMANDS })` from
+`@hudsonkit/electron/main`. This lets macOS route the shortcuts from a browser guest.
+
+Type words in any order, use ↑ and ↓ to select, then press Enter to run.
+Escape returns to the original control and selection, even after switching
+modes. Give app commands unique IDs outside `tabs.*` and `palette.toggle`.
+If an action targets a changing object within a tab, set its `targetId` to
+that object's ID so an old selection cannot run against a new target.
+
+To focus a specific control after switching tabs, mark it with
+`data-hudson-command-focus`. The shell falls back to `data-hudson-restore-focus`
+and then the tab button. A delayed mount yields to any intervening user focus.
+
 ### Restoring a workspace
 
 Give each workspace and window a stable key and keep the store instance

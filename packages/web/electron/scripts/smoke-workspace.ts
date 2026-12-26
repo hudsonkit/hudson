@@ -1,5 +1,5 @@
 // macOS, from packages/web/electron: bun scripts/smoke-workspace.ts /path/to/Electron.app
-// Reload a real TabArea and local tab store in an offscreen Chromium renderer.
+// Reload a TabArea and drive a TabShell through the menu bridge in an offscreen renderer.
 // BrowserView loads a local-only synthetic page. The xterm transport is simulated.
 import type { BunPlugin } from 'bun';
 import assert from 'node:assert/strict';
@@ -14,6 +14,7 @@ import { browserTabApp } from './electron-src/renderer/tab-app';
 import { PlatformProvider } from './hudsonkit/context';
 import { createElectronAdapter } from './hudsonkit/platform/electron';
 import { TabArea } from './hudsonkit/workspace/tabs/TabArea';
+import { TabShell } from './hudsonkit/workspace/tabs/TabShell';
 import { useTab } from './hudsonkit/workspace/tabs/controller';
 import { TerminalRelay } from './hudsonkit/components/TerminalRelay';
 import { useTerminalRelay } from './hudsonkit/hooks/useTerminalRelay';
@@ -59,7 +60,7 @@ function Shell() {
 function Content() {
   const { params, setParams } = useTab();
   if (params.label === 'Shell') return <Shell/>;
-  return <textarea id="notes" value={params.value} onChange={e => setParams({ ...params, value: e.target.value })}/>;
+  return <textarea id="notes" data-hudson-restore-focus={commands ? "" : undefined} value={params.value} onChange={e => setParams({ ...params, value: e.target.value })}/>;
 }
 const app = {
   id: 'fixture', name: 'Fixture', mode: 'panel', multiInstance: 'spawnable', tab: { defaultSize: 0.37 },
@@ -69,14 +70,20 @@ const app = {
 const browser = browserTabApp({ onVisit: ({ title }) => window.pageTitle = title });
 let id = 0;
 window.tabs = createRef();
+const commands = location.search === '?commands' || location.search === '?page';
+const apps = [app, browser];
+const initialTabs = [
+  { appId: browser.id, title: 'Browser', params: { url: 'https://example.test/' } },
+  { appId: app.id, title: 'Notes', params: { label: 'Notes', value: '' } },
+  { appId: app.id, title: 'Shell', params: { label: 'Shell' } },
+];
 createRoot(document.getElementById('root')).render(
-  <PlatformProvider adapter={createElectronAdapter()}>
-    <TabArea ref={window.tabs} apps={[app, browser]} newInstanceId={() => 'tab-' + (++id)}
-      store={createLocalTabStore()} storeKey={storeKey} initialTabs={[
-        { appId: browser.id, title: 'Browser', params: { url: 'https://example.test/' } },
-        { appId: app.id, title: 'Notes', params: { label: 'Notes', value: '' } },
-        { appId: app.id, title: 'Shell', params: { label: 'Shell' } },
-      ]}/>
+  <PlatformProvider adapter={createElectronAdapter({ bridge: location.search !== '?page' })}>
+    {commands
+      ? <TabShell ref={window.tabs} store={null} keyBindings initialTabs={[initialTabs[1], initialTabs[0], initialTabs[2]]}
+          workspace={{ id: 'commands', name: 'Commands', apps: apps.map(app => ({app})) }}/>
+      : <TabArea ref={window.tabs} apps={apps} newInstanceId={() => 'tab-' + (++id)}
+          store={createLocalTabStore()} storeKey={storeKey} initialTabs={initialTabs}/>}
   </PlatformProvider>
 );
 `;
@@ -96,7 +103,7 @@ async function launch() {
       <link rel="stylesheet" href="style.css"><input id="search" aria-label="Search"><div id="root" style="width:1150px;height:780px"></div>
       <script defer src="fixture.js"></script>`);
     writeFileSync(join(work, 'input.css'), `@import "tailwindcss" source(none);
-      @source "./hudsonkit/workspace/tabs"; @source "./hudsonkit/components/TerminalRelay.tsx";`);
+      @source "./hudsonkit/workspace/tabs"; @source "./hudsonkit/components/overlays/CommandPalette.tsx"; @source "./hudsonkit/components/TerminalRelay.tsx";`);
     const css = Bun.spawnSync([join(root, 'node_modules/.bin/tailwindcss'), '-i', 'input.css', '-o', 'style.css'], { cwd: work });
     assert.equal(css.exitCode, 0, css.stderr.toString());
     // Both the guest bridge and the renderer must exercise this checkout,
@@ -132,6 +139,7 @@ async function launch() {
 async function smoke() {
   const { app, BrowserWindow, dialog, session } = await import('electron');
   const { createHudsonBridge } = await import('../src/bridge');
+  const { installHudsonMenu, TAB_SHELL_MENU_COMMANDS } = await import('../src/menu');
   const { installGuests } = await import('../src/guests');
   const { installBrowser } = await import('../src/browser');
   const work = app.getAppPath();
@@ -145,7 +153,7 @@ async function smoke() {
   process.on('uncaughtException', fail);
   process.on('unhandledRejection', fail);
   dialog.showErrorBox = (title, message) => fail(title + ' ' + message);
-  setTimeout(() => fail('timeout'), 25_000).unref();
+  setTimeout(() => fail('timeout'), 37_000).unref();
   app.setActivationPolicy('prohibited');
   app.on('activate', () => fail('Unexpected activation'));
   app.setAppLogsPath(app.getPath('userData'));
@@ -165,7 +173,7 @@ async function smoke() {
   page.webRequest.onBeforeRequest((req, cb) => cb({ cancel: !req.url.startsWith('https://example.test/') }));
   page.protocol.handle('https', (req) => {
     const title = new URL(req.url).pathname === '/' ? 'Start' : 'Docs';
-    return new Response('<!doctype html><title>' + title + '</title>', { headers: { 'Content-Type': 'text/html' } });
+    return new Response('<!doctype html><title>' + title + '</title><input id=entry value=sample>', { headers: { 'Content-Type': 'text/html' } });
   });
   const bridge = createHudsonBridge();
   bridge.attach(wc);
@@ -182,11 +190,13 @@ async function smoke() {
     }
     throw Error('Timed out waiting for ' + condition);
   }
-  async function key(text: string) {
+  async function key(text: string, modifiers = 0) {
+    const special: Record<string, number> = { Escape: 27, Enter: 13, ArrowUp: 38, ArrowDown: 40 };
     for (const type of ['keyDown', 'keyUp']) {
       await wc.debugger.sendCommand('Input.dispatchKeyEvent', {
-        type, key: text, code: 'Key' + text.toUpperCase(),
-        windowsVirtualKeyCode: text.toUpperCase().charCodeAt(0), text: type === 'keyDown' ? text : '',
+        type, modifiers, key: text, code: special[text] ? text : 'Key' + text.toUpperCase(),
+        windowsVirtualKeyCode: special[text] ?? text.toUpperCase().charCodeAt(0),
+        text: type === 'keyDown' && !modifiers && !special[text] ? text : '',
       });
     }
     await settle();
@@ -282,10 +292,126 @@ async function smoke() {
   assert.equal(repaired.focusedGroup, layout.root.children[0].id);
   assert.equal(repaired.root.children[0].active, 'tab-2');
   assert.deepEqual(repaired.root.children[0].tabs, ['tab-2', 'tab-1']);
+
+  // This window cannot receive system accelerators while hidden. Drive the
+  // actual Electron menu callbacks, preload and bridge, then check the page
+  // shortcuts separately with Chromium keyboard events.
+  const meta = 4;
+  const shift = 8;
+  const control = 2;
+  const dialogSelector = 'document.querySelector("[role=dialog]")';
+  const active = 'document.activeElement';
+  const options = 'document.querySelectorAll("[role=option]")';
+  const inPalette = active + '.matches("[role=combobox]")';
+  const editor = active + '.id === "notes"';
+  const query = async (text: string) => {
+    await wc.debugger.sendCommand('Input.insertText', { text });
+    await settle();
+  };
+  stage = 'TabShell legacy palette shortcut and nested tab switcher';
+  await load('commands');
+  await js('document.querySelector("#notes").focus()');
+  await query('opening line');
+  await js('document.querySelector("#notes").setSelectionRange(2, 6)');
+  await key('k', meta);
+  await waitFor(inPalette);
+  await query('switch tab');
+  assert.equal(await js(options + '.length'), 1);
+  await key('Enter');
+  await waitFor(dialogSelector + '?.getAttribute("aria-label") === "Search tabs"');
+  await key('Escape');
+  await waitFor(editor);
+  assert.deepEqual(await js('[document.activeElement.selectionStart, document.activeElement.selectionEnd]'), [2, 6]);
+
+  const menu = installHudsonMenu({ bridge, tabCommands: TAB_SHELL_MENU_COMMANDS });
+  const invoke = async (accelerator: string) => {
+    const item = menu.items.find(i => i.label === 'Tabs')?.submenu?.items.find(i => i.accelerator === accelerator);
+    assert(item, 'Missing menu command ' + accelerator);
+    item.click(item, win, { triggeredByAccelerator: true });
+    await waitFor(inPalette);
+    await settle();
+  };
+  stage = 'native menu palette and wrapped selection';
+  await invoke('Cmd+Shift+P');
+  await key('ArrowUp');
+  assert.equal(await js('Array.from(' + options + ').at(-1)?.getAttribute("aria-selected")'), 'true');
+  await key('ArrowDown');
+  assert.equal(await js(options + '[0]?.getAttribute("aria-selected")'), 'true');
+  await key('Escape');
+  await waitFor(editor);
+
+  stage = 'native menu search to browser address, then Escape to the embedded web page';
+  await invoke('Cmd+P');
+  await query('browser');
+  assert.equal(await js(options + '.length'), 1);
+  await key('Enter');
+  await waitFor('window.pageTitle === "Start"');
+  await waitFor(active + '.getAttribute("aria-label") === "Address"');
+  await settle();
+  await query('unfinished address');
+  await js('document.activeElement.setSelectionRange(1, 7, "backward")');
+  await invoke('Cmd+P');
+  bridge.send('browser.find', undefined, wc);
+  await settle();
+  assert.equal(await js(inPalette), true);
+  assert.equal(await js('document.querySelector("[role=search]") === null'), true);
+  await key('Escape');
+  await waitFor(active + '.getAttribute("aria-label") === "Address"');
+  await settle();
+  assert.deepEqual(await js('[document.activeElement.value, document.activeElement.selectionStart, document.activeElement.selectionEnd, document.activeElement.selectionDirection]'),
+    ['unfinished address', 1, 7, 'backward']);
+  const guest = 'document.querySelector("webview")';
+  await js(guest + '.focus()');
+  await waitFor(active + ' === ' + guest);
+  await js(guest + '.executeJavaScript("entry.focus(); entry.setSelectionRange(1, 3)")');
+  await invoke('Cmd+Shift+P');
+  await key('Escape');
+  await waitFor(active + ' === ' + guest);
+  assert.deepEqual(await js(guest + '.executeJavaScript("[document.activeElement.id, entry.selectionStart, entry.selectionEnd]")'), ['entry', 1, 3]);
+
+  stage = 'native menu search to xterm, Escape back to live input, then select Notes';
+  await invoke('Cmd+P');
+  await query('shell');
+  await key('Enter');
+  await waitFor('window.term && sent.some(f => f.type === "session:init")');
+  await js('sockets[0].receive({type:"session:ready", sessionId:"shell", reconnectToken:"proof"})');
+  await waitFor(active + '.classList.contains("xterm-helper-textarea")');
+  await invoke('Cmd+P');
+  await key('Escape');
+  await key('q');
+  assert.equal(await typed(), 'q');
+  await key('p', control);
+  assert.equal(await typed(), 'q' + String.fromCharCode(16));
+  assert.equal(await js(dialogSelector), null);
+  await invoke('Cmd+P');
+  await query('notes');
+  await key('Enter');
+  await waitFor(editor);
+  await key('x');
+  assert.equal(await js('document.activeElement.value'), 'opxg line');
+
+  stage = 'Enter on an existing browser tab resumes the loaded guest';
+  await invoke('Cmd+P');
+  await query('start');
+  await key('Enter');
+  await waitFor(active + ' === ' + guest);
+  assert.equal(await js(guest + '.executeJavaScript("document.activeElement.id")'), 'entry');
+
+  stage = 'page keyboard shortcuts without a native bridge';
+  await load('page');
+  await js('document.querySelector("#notes").focus()');
+  await key('P', shift | meta);
+  await waitFor(dialogSelector + '?.getAttribute("aria-label") === "Command palette"');
+  await key('Escape');
+  await waitFor(editor);
+  await key('p', meta);
+  await waitFor(dialogSelector + '?.getAttribute("aria-label") === "Search tabs"');
+  await key('Escape');
+  await waitFor(editor);
   assert.deepEqual(logs, []);
   browser.dispose();
   bridge.dispose();
-  finish('PASS Electron ' + process.versions.electron + ' workspace reload, splits, draft, address, terminal, focus and recovery');
+  finish('PASS Electron ' + process.versions.electron + ' workspace reload, splits, draft, address, terminal, recovery, command routing, tab search and focus');
 }
 
 if (process.versions.electron) void smoke();

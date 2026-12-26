@@ -328,6 +328,25 @@ function BrowserViewReady(props: BrowserViewProps & { pendingFocus: RefObject<bo
   const [current, setCurrent] = useState(url);
   const [pageTitle, setPageTitle] = useState('');
   const [address, setAddress] = useState<string | null>(null);
+  // The field normally discards an unsubmitted address on blur. A command
+  // palette temporarily borrows focus, so keep a private, one-use edit here.
+  const suspendedEdit = useRef<{
+    value: string;
+    start: number;
+    end: number;
+    direction: 'forward' | 'backward' | 'none';
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (address === null || !suspendedEdit.current) return;
+    // React has put the draft back. Restore the caret before another key
+    // can land in the field, even when the next animation frame is delayed.
+    const edit = suspendedEdit.current;
+    suspendedEdit.current = null;
+    const input = inputRef.current;
+    if (input && input.ownerDocument.activeElement === input && input.value === edit.value) {
+      input.setSelectionRange(edit.start, edit.end, edit.direction);
+    }
+  }, [address]);
   const [selectedSuggestion, setSelectedSuggestion] = useState(-1);
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState({ back: false, forward: false });
@@ -615,10 +634,12 @@ function BrowserViewReady(props: BrowserViewProps & { pendingFocus: RefObject<bo
     [crashed, current, error, loading, navigate],
   );
 
-  // Native menu accelerators arrive here even while the <webview> guest has focus.
+  // The host sends each accelerator to the whole window, even while a
+  // <webview> has focus. Only the focused split can act on browser commands.
   useEffect(() => {
-    if (!tab.visible || !platform.commands) return;
+    if (!tab.active || !tab.visible || !platform.commands) return;
     return platform.commands.subscribe((command) => {
+      if (!command.startsWith('browser.') || document.querySelector('[data-hudson-command-palette]')) return;
       switch (command) {
         case 'browser.devtools':
           toggleDevTools();
@@ -646,7 +667,7 @@ function BrowserViewReady(props: BrowserViewProps & { pendingFocus: RefObject<bo
           break;
       }
     });
-  }, [applyZoom, focusAddress, openFind, platform.commands, reload, stepZoom, tab.visible, toggleDevTools]);
+  }, [applyZoom, focusAddress, openFind, platform.commands, reload, stepZoom, tab.active, tab.visible, toggleDevTools]);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -824,14 +845,28 @@ function BrowserViewReady(props: BrowserViewProps & { pendingFocus: RefObject<bo
               autoCorrect="off"
               value={address ?? displayAddress(current)}
               onFocus={(e) => {
-                setAddress(current);
-                setSelectedSuggestion(-1);
                 const input = e.currentTarget;
+                setSelectedSuggestion(-1);
+                if (input.hasAttribute('data-hudson-returning-focus') && suspendedEdit.current) {
+                  setAddress(suspendedEdit.current.value);
+                  return;
+                }
+                suspendedEdit.current = null;
+                setAddress(current);
                 requestAnimationFrame(() => {
-                  if (input.ownerDocument.activeElement === input) input.select();
+                  if (input.ownerDocument.activeElement === input && input.value === current) input.select();
                 });
               }}
-              onBlur={() => {
+              onBlur={(e) => {
+                const input = e.currentTarget;
+                suspendedEdit.current = e.relatedTarget instanceof Element && e.relatedTarget.closest('[data-hudson-command-palette]')
+                  ? {
+                      value: input.value,
+                      start: input.selectionStart ?? 0,
+                      end: input.selectionEnd ?? 0,
+                      direction: input.selectionDirection ?? 'none',
+                    }
+                  : null;
                 setAddress(null);
                 setSelectedSuggestion(-1);
               }}
@@ -988,6 +1023,9 @@ function BrowserViewReady(props: BrowserViewProps & { pendingFocus: RefObject<bo
               partition,
               src: shown.current,
               allowpopups: 'true',
+              // Switching to a loaded page resumes it. Startup restore and
+              // guests that cannot take input yet retain the address target.
+              'data-hudson-command-focus': guestId !== null && !error && !loading ? '' : undefined,
               style: { position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'flex', background: 'white' },
             })
           )}

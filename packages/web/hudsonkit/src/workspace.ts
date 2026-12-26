@@ -160,6 +160,7 @@ export type {
 export { TabArea, TabAreaView, DEFAULT_TAB_KEY_BINDINGS } from './workspace/tabs/TabArea';
 export type { TabAreaProps, TabAreaViewProps } from './workspace/tabs/TabArea';
 export { TabShell } from './workspace/tabs/TabShell';
+export { WORKSPACE_COMMAND_SHORTCUTS } from './workspace/tabs/workspaceCommands';
 export type { TabShellProps } from './workspace/tabs/TabShell';
 export { Docks, usePersistentDocks } from './workspace/tabs/Docks';
 export type { DocksProps, DockSlot, PersistentDockState } from './workspace/tabs/Docks';

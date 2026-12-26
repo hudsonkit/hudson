@@ -41,6 +41,25 @@ app.whenReady().then(() => {
 If your app has its own preload, call `exposeHudsonBridge()` from `@hudsonkit/electron/preload` in it, and pass it as
 `preload`.
 
+### TabShell commands
+
+If your renderer uses `TabShell`, opt into its palette and tab search in the main process.
+The default menu keeps the existing `TabArea` bindings.
+
+```ts
+import { installHudsonMenu, TAB_SHELL_MENU_COMMANDS } from '@hudsonkit/electron/main';
+
+installHudsonMenu({ bridge, tabCommands: TAB_SHELL_MENU_COMMANDS });
+```
+
+On macOS, ⌘⇧P opens the command palette and ⌘P searches tabs, even inside a browser guest.
+On other platforms the renderer handles Ctrl+Shift+P and Ctrl+P, leaving terminal control
+keys to the shell. The palette button and ⌘K in the page also offer **Switch Tab…**.
+
+Escape returns to the previous input, including an unfinished address and its selection.
+Choosing a loaded browser tab resumes the page. A tab still opening focuses the address bar.
+In a split workspace, only the focused browser tab receives native browser commands.
+
 ### Browser tabs
 
 Three pieces: `installBrowser` in main, a window with a guest policy, and `browserTabApp()` in the page.
@@ -166,6 +185,11 @@ bun run test             # main, preload and page halves, against hudsonkit's so
 bun run typecheck
 bun run check:consumer   # packs hudsonkit and this package, and builds throwaway apps outside the repo
 ```
+
+On macOS, `bun scripts/smoke-workspace.ts /path/to/Electron.app` runs a hidden window with
+a synthetic browser page and simulated terminal transport. It checks workspace restore,
+native menu callbacks through the preload, Chromium keyboard events, tab search and focus
+return. The hidden window cannot receive system keyboard shortcuts.
 
 `check:consumer` builds three apps with no monorepo aliases or hoisting. A web-only app must build without this package
 and contain no browser view code. An app that imports only `./browser` must build without hudsonkit's optional peers.

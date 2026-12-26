@@ -361,6 +361,76 @@ describe('browserTabApp', () => {
     }
   });
 
+  it('routes a native browser command only to the active split', async () => {
+    withWebviewTag();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 960, 640));
+    const listeners = new Set<(command: string) => void>();
+    const commands = {
+      subscribe(callback: (command: string) => void) {
+        listeners.add(callback);
+        return () => { listeners.delete(callback); };
+      },
+    };
+    const app = browserTabApp();
+    const { container } = renderWith(
+      { ...WEB_ADAPTER, commands, channels: hostChannels(['hudson.browser', 'hudson.guests']) },
+      <TabArea apps={[app]} initialTabs={[
+        { appId: app.id, params: { url: 'https://one.test/' } },
+        { appId: app.id, params: { url: 'https://two.test/' }, placement: 'right' },
+      ]} />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[role=tabpanel]:not([hidden]) webview')).toHaveLength(2));
+    const second = screen.getAllByLabelText('Address')[1]!;
+    act(() => second.focus());
+    act(() => { for (const send of listeners) send('browser.find'); });
+    expect(screen.getByRole('search').closest('[data-tab-panel]')).toBe(second.closest('[data-tab-panel]'));
+  });
+
+  it('resumes an address edit on palette dismissal and discards it on ordinary blur', async () => {
+    withWebviewTag();
+    renderWith(
+      { ...WEB_ADAPTER, channels: hostChannels(['hudson.browser', 'hudson.guests']) },
+      <>
+        <input aria-label="Command" data-hudson-command-palette="" />
+        <input aria-label="Elsewhere" />
+        <BrowserView url="https://example.com/" partition="persist:hudson-browser" />
+      </>,
+    );
+    const address = await screen.findByLabelText<HTMLInputElement>('Address');
+    act(() => address.focus());
+    fireEvent.change(address, { target: { value: 'partial draft' } });
+    address.setSelectionRange(1, 5, 'backward');
+    act(() => screen.getByLabelText('Command').focus());
+    expect(address.value).toBe('example.com');
+    address.dataset.hudsonReturningFocus = '';
+    act(() => address.focus());
+    delete address.dataset.hudsonReturningFocus;
+    expect(address.value).toBe('partial draft');
+    expect([address.selectionStart, address.selectionEnd, address.selectionDirection]).toEqual([1, 5, 'backward']);
+    act(() => screen.getByLabelText('Elsewhere').focus());
+    act(() => address.focus());
+    expect(address.value).toBe('https://example.com/');
+  });
+
+  it('only offers a ready page as a tab command target', async () => {
+    withWebviewTag();
+    const { container } = renderWith(
+      { ...WEB_ADAPTER, channels: hostChannels(['hudson.browser', 'hudson.guests']) },
+      <BrowserView url="https://example.com/" partition="persist:hudson-browser" />,
+    );
+    await screen.findByLabelText('Address');
+    const page = container.querySelector('webview')!;
+    expect(page.hasAttribute('data-hudson-command-focus')).toBe(false);
+    fireEvent(page, new Event('dom-ready'));
+    expect(page.hasAttribute('data-hudson-command-focus')).toBe(true);
+    fireEvent(page, new Event('did-start-loading'));
+    expect(page.hasAttribute('data-hudson-command-focus')).toBe(false);
+    fireEvent(page, new Event('did-stop-loading'));
+    expect(page.hasAttribute('data-hudson-command-focus')).toBe(true);
+    fireEvent(page, Object.assign(new Event('did-fail-load'), { isMainFrame: true, errorCode: -1 }));
+    expect(page.hasAttribute('data-hudson-command-focus')).toBe(false);
+  });
+
   it('leaves search focused if the user moved there while the guest policy was loading', async () => {
     withWebviewTag();
     const channels = hostChannels(['hudson.browser', 'hudson.guests']);

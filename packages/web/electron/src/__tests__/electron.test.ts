@@ -91,11 +91,12 @@ import {
   type ElectronBridgeGlobal,
 } from 'hudsonkit/bridge-protocol';
 import type { ActivitySnapshot } from 'hudsonkit';
+import commands from '../../../hudsonkit/__tests__/fixtures/workspace-commands.json';
 import { connectElectronBridge, createElectronAdapter } from '../../../hudsonkit/src/platform/electron';
 import { createHudsonBridge, type HudsonBridge } from '../bridge';
 import { createPreloadBridge } from '../preload-api';
 import { createHudsonWindow, HUDSON_PRELOAD } from '../window';
-import { hudsonMenuTemplate, TAB_MENU_COMMANDS } from '../menu';
+import { hudsonMenuTemplate, TAB_MENU_COMMANDS, TAB_SHELL_MENU_COMMANDS } from '../menu';
 
 const recording: ActivitySnapshot = {
   ref: { kind: 'recording', id: 'r1' },
@@ -270,6 +271,28 @@ describe('createHudsonWindow', () => {
 });
 
 describe('hudsonMenuTemplate', () => {
+  it('opts TabShell into palette and search without reserving keys for TabArea or terminal Ctrl+P', () => {
+    bridge = createHudsonBridge();
+    const template = hudsonMenuTemplate({ bridge, tabCommands: TAB_SHELL_MENU_COMMANDS });
+    const tabs = template.find((item) => item.label === 'Tabs')!.submenu as Electron.MenuItemConstructorOptions[];
+    const focused = new fake.FakeContents();
+    const other = new fake.FakeContents();
+    bridge.attach(focused as never);
+    bridge.attach(other as never);
+    const shell = tabs.slice(TAB_MENU_COMMANDS.length);
+    expect(shell.map((item) => item.accelerator)).toEqual(
+      commands.shortcuts.map(({ shortcut }) => process.platform === 'darwin' ? shortcut.replace('Mod+', 'Cmd+') : undefined),
+    );
+    for (const item of shell) {
+      item.click!({} as never, undefined, {});
+      item.click!({} as never, { webContents: focused } as never, {});
+    }
+    expect(focused.sent.map((s) => s.payload)).toEqual(commands.shortcuts.map(({ id }) => ({ type: 'command', command: id })));
+    expect(other.sent).toEqual([]);
+    expect(TAB_MENU_COMMANDS.map((item) => item.command)).not.toContain('palette.toggle');
+    expect(TAB_MENU_COMMANDS.map((item) => item.command)).not.toContain('tabs.switch');
+  });
+
   it('binds the tab commands to their native keys and sends to the focused window only', () => {
     bridge = createHudsonBridge();
     const template = hudsonMenuTemplate({ bridge, onQuitCompletely: () => {} });
