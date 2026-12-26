@@ -62,6 +62,8 @@ export type { AssistantChat, UseAssistantOptions } from './hooks/useAssistant';
 export type { AssistantVoiceKit, VoiceKitInput, VoiceKitOutput, VoiceKitSettings } from './types/voice-kit';
 export { ThemeProvider, useTheme, HudsonThemeScript } from './theme';
 export type { HudsonTheme, HudsonTemplate, ThemeProviderProps } from './theme';
+export { TerminalPanel } from './components/TerminalPanel';
+export { terminalFocusAction } from './components/terminalFocus';
 export { HUDSON_TERMINAL_CLIENT_CAPABILITIES, useTerminalRelay } from './hooks/useTerminalRelay';
 export type {
   RelayStatus,
@@ -78,6 +80,7 @@ export type {
   TerminalRelayOutputHandler,
   TerminalRelayServerMessage,
   TerminalResizeMessage,
+  TerminalSessionCloseMessage,
   TerminalSessionDetachedMessage,
   TerminalSessionErrorMessage,
   TerminalSessionExitMessage,

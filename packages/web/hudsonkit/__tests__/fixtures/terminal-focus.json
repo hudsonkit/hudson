@@ -1,0 +1,10 @@
+[
+  { "name": "explicit selection", "visible": true, "active": true, "ownsFocus": false, "requestFocus": true, "action": "focus" },
+  { "name": "late ready after editor input", "visible": true, "active": true, "ownsFocus": false, "requestFocus": false, "action": "preserve" },
+  { "name": "active terminal resizing", "visible": true, "active": true, "ownsFocus": true, "requestFocus": true, "action": "preserve" },
+  { "name": "inactive split mounting", "visible": true, "active": false, "ownsFocus": false, "requestFocus": true, "action": "preserve" },
+  { "name": "focus moves to another split", "visible": true, "active": false, "ownsFocus": true, "requestFocus": false, "action": "release" },
+  { "name": "hide a focused terminal", "visible": false, "active": true, "ownsFocus": true, "requestFocus": false, "action": "release" },
+  { "name": "hidden terminal reconnecting", "visible": false, "active": true, "ownsFocus": false, "requestFocus": true, "action": "preserve" },
+  { "name": "stale selection after hide", "visible": false, "active": false, "ownsFocus": true, "requestFocus": true, "action": "release" }
+]

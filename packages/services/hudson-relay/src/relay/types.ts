@@ -48,6 +48,13 @@ export interface SessionReconnectMessage {
   controlMode?: 'owner' | 'takeover' | 'observe';
 }
 
+/** Close only the current socket's session, or a detached session with its last attachment's proof. */
+export interface SessionCloseMessage {
+  type: 'session:close';
+  sessionId?: string;
+  closeToken?: string;
+}
+
 export interface TerminalInputMessage {
   type: 'terminal:input';
   data: string;
@@ -67,6 +74,7 @@ export interface TerminalAckMessage {
 export type ClientMessage =
   | SessionInitMessage
   | SessionReconnectMessage
+  | SessionCloseMessage
   | TerminalInputMessage
   | TerminalResizeMessage
   | TerminalAckMessage;

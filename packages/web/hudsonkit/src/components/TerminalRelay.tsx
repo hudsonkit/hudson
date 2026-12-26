@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,6 +15,9 @@ import {
   type ForwardedRef,
 } from 'react';
 import type { TerminalRelayHandle } from '../hooks/useTerminalRelay';
+import { useTab } from '../workspace/tabs/controller';
+import { TerminalVisibility } from './TerminalPanel';
+import { terminalFocusAction } from './terminalFocus';
 import { usePlatform } from '../platform/PlatformContext';
 import { useOptionalTheme } from '../theme/ThemeProvider';
 import { terminalThemeById, xtermThemeFor } from './terminalThemes';
@@ -270,7 +274,7 @@ function readModuleExport<T>(mod: unknown, name: string): T | undefined {
 }
 
 function isElementVisible(el: HTMLElement | null, requiredAncestorSelector?: string): boolean {
-  if (!el) return false;
+  if (!el?.isConnected || el.closest('[hidden], [inert]')) return false;
   if (requiredAncestorSelector && !el.closest(requiredAncestorSelector)) return false;
   const rect = el.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return false;
@@ -340,8 +344,22 @@ function TerminalRelayInner({
     connect,
     disconnect,
     controlMode = 'owner',
+    ended = false,
+    close,
   } = relay;
+  const { instanceId, visible: tabVisible, active, holdAwake, onClose } = useTab();
+  const visible = useContext(TerminalVisibility) && tabVisible;
   const effectiveReadOnly = readOnly || controlMode === 'observe';
+
+  // A hidden live tab still owns its renderer and receives flow-controlled output.
+  // React cleanup (including StrictMode and reload) is never a request to kill it.
+  const live = status === 'connecting' || status === 'connected' || (!!relay.sessionId && !ended);
+  useLayoutEffect(() => {
+    if (live) return holdAwake('Live terminal');
+  }, [holdAwake, live]);
+  useLayoutEffect(() => {
+    if (close) return onClose(close);
+  }, [onClose, close]);
   const contextVoiceScope = useContext(TerminalVoiceScopeContext);
   const voiceScope = voiceVisibilityScope === false
     ? undefined
@@ -373,7 +391,10 @@ function TerminalRelayInner({
   const [ready, setReady] = useState(false);
   const [dragging, setDragging] = useState(false);
   const dragCounter = useRef(0);
-  const readOnlyRef = useRef(effectiveReadOnly);
+  const visibleRef = useRef(visible);
+  const wasVisible = useRef(visible);
+  const inputBlocked = effectiveReadOnly || !active || !visible || ended;
+  const inputBlockedRef = useRef(inputBlocked);
   const lastSentDimsRef = useRef<{ cols: number; rows: number } | null>(null);
   // An observer renders at the grid the relay accepted, not at its own size.
   const acceptedObserverDimsRef = useRef<{ cols: number; rows: number } | null>(null);
@@ -384,15 +405,16 @@ function TerminalRelayInner({
   const onResizeRef = useRef(onResize);
   const onRendererChangeRef = useRef(onRendererChange);
 
-  useEffect(() => {
-    readOnlyRef.current = effectiveReadOnly;
-    if (effectiveReadOnly) {
+  useLayoutEffect(() => {
+    visibleRef.current = visible;
+    inputBlockedRef.current = inputBlocked;
+    if (inputBlocked) {
       pendingVoiceInputRef.current = null;
       pendingVoiceSubmitRef.current = false;
       dragCounter.current = 0;
       setDragging(false);
     }
-  }, [effectiveReadOnly]);
+  }, [inputBlocked, visible]);
   useEffect(() => { onReadyRef.current = onReady; }, [onReady]);
   useEffect(() => { onDisposeRef.current = onDispose; }, [onDispose]);
   useEffect(() => { onResizeRef.current = onResize; }, [onResize]);
@@ -418,7 +440,7 @@ function TerminalRelayInner({
   const uploadUrl = imageUploadUrl === undefined ? `${apiBaseUrl}/api/relay/upload` : imageUploadUrl;
 
   const sendTerminalInput = useCallback((data: string) => {
-    if (readOnlyRef.current) return;
+    if (inputBlockedRef.current || !wrapperRef.current?.isConnected) return;
     sendInput(data);
   }, [sendInput]);
 
@@ -434,7 +456,7 @@ function TerminalRelayInner({
   const fitTerminal = useCallback((): { cols: number; rows: number } | null => {
     const fit = fitRef.current;
     const term = termRef.current;
-    if (!fit || !term) return null;
+    if (!fit || !term || !visibleRef.current || !isElementVisible(wrapperRef.current)) return null;
     try {
       const proposed = fit.proposeDimensions();
       if (!proposed) return null;
@@ -457,7 +479,7 @@ function TerminalRelayInner({
 
   useImperativeHandle(ref, () => ({
     focus: () => {
-      termRef.current?.focus();
+      if (visibleRef.current && isElementVisible(wrapperRef.current)) termRef.current?.focus();
     },
     fit: fitTerminal,
     clear: () => {
@@ -480,10 +502,21 @@ function TerminalRelayInner({
     sendTerminalInput(ENTER_INPUT);
   }, [sendTerminalInput]);
 
+  // A global voice event has one recipient, even with several visible splits.
+  // Recheck on delivery in case the user moved while the socket connected.
+  const acceptsVoice = useCallback(() => {
+    const el = wrapperRef.current;
+    if (!el || inputBlockedRef.current || !isElementVisible(el, voiceScope)) return false;
+    const doc = el.ownerDocument;
+    const owner = doc.activeElement?.closest('[data-hudson-terminal]');
+    if (owner) return owner === el;
+    const candidates = doc.querySelectorAll<HTMLElement>('[data-hudson-terminal="active"]');
+    return Array.from(candidates).every(other => other === el || !isElementVisible(other, voiceScope));
+  }, [voiceScope]);
+
   useEffect(() => {
     const handleVoiceTranscript = (event: Event) => {
-      if (readOnlyRef.current) return;
-      if (!isElementVisible(wrapperRef.current, voiceScope)) return;
+      if (!acceptsVoice()) return;
 
       const detail = (event as CustomEvent<HudsonTerminalVoiceTranscriptDetail>).detail;
       if (!detail || typeof detail.transcript !== 'string') return;
@@ -501,19 +534,18 @@ function TerminalRelayInner({
 
     window.addEventListener(HUDSON_TERMINAL_VOICE_TRANSCRIPT_EVENT, handleVoiceTranscript);
     return () => window.removeEventListener(HUDSON_TERMINAL_VOICE_TRANSCRIPT_EVENT, handleVoiceTranscript);
-  }, [connect, sendVoiceTranscript, status, voiceScope]);
+  }, [acceptsVoice, connect, sendVoiceTranscript, status]);
 
   useEffect(() => {
     if (status !== 'connected' || !pendingVoiceInputRef.current) return;
     const detail = pendingVoiceInputRef.current;
     pendingVoiceInputRef.current = null;
-    sendVoiceTranscript(detail);
-  }, [sendVoiceTranscript, status]);
+    if (acceptsVoice()) sendVoiceTranscript(detail);
+  }, [acceptsVoice, sendVoiceTranscript, status]);
 
   useEffect(() => {
     const handleVoiceSubmit = () => {
-      if (readOnlyRef.current) return;
-      if (!isElementVisible(wrapperRef.current, voiceScope)) return;
+      if (!acceptsVoice()) return;
 
       if (status === 'connected') {
         sendVoiceSubmit();
@@ -528,13 +560,13 @@ function TerminalRelayInner({
 
     window.addEventListener(HUDSON_TERMINAL_VOICE_SUBMIT_EVENT, handleVoiceSubmit);
     return () => window.removeEventListener(HUDSON_TERMINAL_VOICE_SUBMIT_EVENT, handleVoiceSubmit);
-  }, [connect, sendVoiceSubmit, status, voiceScope]);
+  }, [acceptsVoice, connect, sendVoiceSubmit, status]);
 
   useEffect(() => {
     if (status !== 'connected' || !pendingVoiceSubmitRef.current) return;
     pendingVoiceSubmitRef.current = false;
-    sendVoiceSubmit();
-  }, [sendVoiceSubmit, status]);
+    if (acceptsVoice()) sendVoiceSubmit();
+  }, [acceptsVoice, sendVoiceSubmit, status]);
 
   const uploadFile = useCallback(async (file: File): Promise<string | null> => {
     if (!uploadUrl) return null;
@@ -570,7 +602,7 @@ function TerminalRelayInner({
       e.preventDefault();
       e.stopPropagation();
 
-      if (readOnlyRef.current) return;
+      if (inputBlockedRef.current) return;
 
       for (const item of imageItems) {
         const file = item.getAsFile();
@@ -587,7 +619,7 @@ function TerminalRelayInner({
   // ---- Image drop handlers ----
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
-    if (readOnlyRef.current || !uploadUrl) {
+    if (inputBlockedRef.current || !uploadUrl) {
       e.dataTransfer.dropEffect = 'none';
       return;
     }
@@ -596,7 +628,7 @@ function TerminalRelayInner({
 
   const handleDragEnter = useCallback((e: React.DragEvent) => {
     e.preventDefault();
-    if (readOnlyRef.current || !uploadUrl) {
+    if (inputBlockedRef.current || !uploadUrl) {
       dragCounter.current = 0;
       setDragging(false);
       return;
@@ -609,7 +641,7 @@ function TerminalRelayInner({
 
   const handleDragLeave = useCallback((e: React.DragEvent) => {
     e.preventDefault();
-    if (readOnlyRef.current) {
+    if (inputBlockedRef.current) {
       dragCounter.current = 0;
       setDragging(false);
       return;
@@ -625,7 +657,7 @@ function TerminalRelayInner({
     dragCounter.current = 0;
     setDragging(false);
 
-    if (readOnlyRef.current || !uploadUrl) return;
+    if (inputBlockedRef.current || !uploadUrl) return;
 
     const files = Array.from(e.dataTransfer.files).filter((f) =>
       f.type.startsWith('image/'),
@@ -830,19 +862,39 @@ function TerminalRelayInner({
     };
   }, [ready, scheduleFit]);
 
-  // ---- Focus terminal when connected ----
-  useEffect(() => {
-    if (status === 'connected' && termRef.current) {
-      termRef.current.focus();
-    }
-  }, [status]);
+  useLayoutEffect(() => {
+    if (ready && visible) scheduleFit();
+  }, [ready, visible, scheduleFit]);
 
-  // ---- Click anywhere on wrapper → focus xterm ----
+  // Only a selection or an unclaimed keyboard can promote a connection to focus.
+  // In particular, a slow session:ready must leave the user's editor alone.
+  useLayoutEffect(() => {
+    const el = wrapperRef.current;
+    if (!el) return;
+    const doc = el.ownerDocument;
+    const owner = doc.activeElement;
+    const drawer = el.closest('[data-hudson-terminal-drawer]');
+    const reveal = !wasVisible.current && visible;
+    wasVisible.current = visible;
+    const selectedDrawer = drawer && (reveal || (
+      owner?.hasAttribute('data-hudson-terminal-trigger') && drawer.contains(owner)
+    ));
+    const selectedTab = instanceId && owner?.getAttribute('data-tab-id') === instanceId
+      && owner.closest('[data-tab-area]') === el.closest('[data-tab-area]');
+    const action = terminalFocusAction({
+      visible,
+      active,
+      ownsFocus: el.contains(owner),
+      requestFocus: ready && status === 'connected' && !inputBlocked
+        && (!owner || owner === doc.body || !!selectedTab || !!selectedDrawer),
+    });
+    if (action === 'release' && owner instanceof HTMLElement) owner.blur();
+    if (action === 'focus' && isElementVisible(el)) termRef.current?.focus();
+  }, [active, inputBlocked, instanceId, ready, status, visible]);
+
   const handleWrapperClick = useCallback(() => {
-    if (status === 'connected' && termRef.current) {
-      termRef.current.focus();
-    }
-  }, [status]);
+    if (visible && status === 'connected') termRef.current?.focus();
+  }, [visible, status]);
 
   // ---- Overlay for non-active states ----
   const isServiceDown = status === 'error' && error === 'Relay service is not running';
@@ -874,7 +926,18 @@ function TerminalRelayInner({
   }, []);
 
   let overlay: React.ReactNode = null;
-  if (isServiceDown) {
+  if (ended && status !== 'connecting' && !isServiceDown) {
+    overlay = (
+      <div className="flex flex-col items-center gap-3 text-center">
+        <div className="text-[12px]">{error || 'Terminal session ended'}</div>
+        {!effectiveReadOnly && (
+          <button type="button" className="rounded border px-3 py-1.5" onClick={() => connect()}>
+            Start new shell
+          </button>
+        )}
+      </div>
+    );
+  } else if (isServiceDown) {
     // Service not running — show helpful CTA
     overlay = (
       <div className="flex flex-col items-center gap-4 max-w-xs text-center px-4">
@@ -1015,6 +1078,7 @@ function TerminalRelayInner({
   return (
     <div
       ref={wrapperRef}
+      data-hudson-terminal={inputBlocked ? 'inactive' : 'active'}
       className={className ? `relative flex flex-col h-full overflow-hidden ${className}` : 'relative flex flex-col h-full overflow-hidden'}
       style={style}
       role="application"

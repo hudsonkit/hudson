@@ -781,6 +781,8 @@ export interface TabHandle {
   instanceId: string;
   /** On screen right now. A rendering hint only (HUD-015 principle 3). */
   visible: boolean;
+  /** Selected in the group that owns keyboard navigation. */
+  active: boolean;
   /** HUD-016 §1. A mounted tab is only ever visible or hidden. */
   state: 'visible' | 'hidden';
   setTitle(title: string): void;
@@ -835,6 +837,8 @@ export function useTab(): TabHandle {
   const instanceId = instance?.instanceId ?? '';
   const visible = instance?.visible ?? true;
   const inTab = !!instance && !!controller;
+  const layout = controller?.state.ws.layout;
+  const active = !instance || !layout || findGroup(layout, layout.focusedGroup)?.active === instanceId;
   const tab = controller?.tab;
   const closeNow = controller?.ops.closeNow;
   const params = inTab ? tab!.instance(instanceId)?.params : undefined;
@@ -856,7 +860,7 @@ export function useTab(): TabHandle {
         onClose: () => noop,
         holdAwake: () => noop,
         onSleep: () => noop,
-      } satisfies Omit<TabHandle, 'instanceId' | 'visible' | 'state' | 'params'>;
+      } satisfies Omit<TabHandle, 'instanceId' | 'visible' | 'active' | 'state' | 'params'>;
     }
     return {
       setTitle: (title: string) => tab.setTitle(instanceId, title),
@@ -869,12 +873,12 @@ export function useTab(): TabHandle {
       onClose: (handler: () => void) => tab.onClose(instanceId, handler),
       holdAwake: (reason: string) => tab.holdAwake(instanceId, reason),
       onSleep: (handler: () => void) => tab.onSleep(instanceId, handler),
-    } satisfies Omit<TabHandle, 'instanceId' | 'visible' | 'state' | 'params'>;
+    } satisfies Omit<TabHandle, 'instanceId' | 'visible' | 'active' | 'state' | 'params'>;
   }, [closeNow, inTab, instanceId, tab]);
 
   return useMemo(
-    () => ({ ...actions, instanceId, visible, state: visible ? ('visible' as const) : ('hidden' as const), params }),
-    [actions, instanceId, params, visible],
+    () => ({ ...actions, instanceId, visible, active, state: visible ? ('visible' as const) : ('hidden' as const), params }),
+    [actions, instanceId, params, visible, active],
   );
 }
 

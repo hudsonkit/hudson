@@ -2,6 +2,7 @@
 
 import { isValidElement, useState, useCallback, useEffect, useRef, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import { TerminalPanel } from '../../components/TerminalPanel';
 import { BootSplash, phaseAtLeast } from './BootSplash';
 import type { BootPhase } from './BootSplash';
 import { AppLauncher, loadSession, saveSession } from './HomeScreen';
@@ -3152,6 +3153,7 @@ function WorkspaceInner({
       <button
         type="button"
         onClick={() => openWorkspaceConsole('terminal')}
+        data-hudson-terminal-trigger=""
         aria-pressed={consoleWorkspaceKind === 'terminal'}
         className={`flex items-center gap-1.5 px-2.5 border-b-2 -mb-px transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
           consoleWorkspaceKind === 'terminal'
@@ -3359,7 +3361,7 @@ function WorkspaceInner({
   // Console body: routed by the shared tab strip in the drawer header.
   // - AI mode    → workspace AI plus focused app AI when the app provides Chat
   // - Terminal   → focused app's Terminal slot if present, else system terminal
-  const terminalContent = (() => {
+  const otherConsoleContent = (() => {
     if (consoleWorkspaceKind === 'ai') {
       return aiConsoleNode;
     }
@@ -3380,17 +3382,21 @@ function WorkspaceInner({
       const tool = developerTools.find(candidate => candidate.id === toolId);
       return tool ? tool.render() : null;
     }
-    // Terminal kind
-    if (focusedConsoleApp?.slots.Terminal) {
-      const TerminalSlot = focusedConsoleApp.slots.Terminal;
-      return (
-        <AppSlotErrorBoundary appName={focusedConsoleApp.name} slotName="Terminal">
-          <TerminalSlot />
-        </AppSlotErrorBoundary>
-      );
-    }
-    return hudsonTerminalNode;
+    return null;
   })();
+  const TerminalSlot = focusedConsoleApp?.slots.Terminal;
+  const terminalContent = (
+    <>
+      <TerminalPanel active={consoleWorkspaceKind === 'terminal'}>
+        {TerminalSlot && focusedConsoleApp ? (
+          <AppSlotErrorBoundary appName={focusedConsoleApp.name} slotName="Terminal">
+            <TerminalSlot />
+          </AppSlotErrorBoundary>
+        ) : hudsonTerminalNode}
+      </TerminalPanel>
+      {otherConsoleContent}
+    </>
+  );
 
   // --- World content (always rendered — launcher overlays on top) ---
   const SingleContent = singleApp?.slots.Content ?? null;

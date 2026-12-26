@@ -49,6 +49,13 @@ export interface TerminalSessionReconnectMessage {
   controlMode?: TerminalControlMode;
 }
 
+/** An attached close needs no id. A detached close needs proof from the last attachment. */
+export interface TerminalSessionCloseMessage {
+  type: 'session:close';
+  sessionId?: string;
+  closeToken?: string;
+}
+
 export interface TerminalInputMessage {
   type: 'terminal:input';
   data: string;
@@ -68,6 +75,7 @@ export interface TerminalAckMessage {
 export type TerminalRelayClientMessage =
   | TerminalSessionInitMessage
   | TerminalSessionReconnectMessage
+  | TerminalSessionCloseMessage
   | TerminalInputMessage
   | TerminalResizeMessage
   | TerminalAckMessage;
@@ -77,6 +85,8 @@ export interface TerminalSessionReadyMessage {
   sessionId: string;
   /** Ownership proof to present on session:reconnect. */
   reconnectToken?: string;
+  /** Rotated on every attachment. Observers never receive it. */
+  closeToken?: string;
   reconnected?: boolean;
   capabilities?: string[];
   /** Server-accepted terminal viewport. May be smaller than the requested grid. */
@@ -142,6 +152,9 @@ export interface UseTerminalRelayOptions {
   workspaceFiles?: Record<string, string>;
   /** Auto-connect on mount. Defaults to false. */
   autoConnect?: boolean;
+  /** Managed panes explicitly retire their PTY or mux bridge on close and
+   * require an explicit start after exit or expiry. Defaults to legacy. */
+  lifecycle?: 'legacy' | 'managed';
   /** Stable key for persisting the sessionId across reloads and browser restarts.
    *  If provided, the hook will attempt to reconnect to the previous session on mount. */
   sessionKey?: string;
@@ -220,6 +233,10 @@ export interface TerminalRelayHandle {
   connect: () => void;
   /** Close the WebSocket connection (session stays alive on server) */
   disconnect: () => void;
+  /** Managed only. Retire an owned PTY or detach the mux bridge. Observers only disconnect. */
+  close?: () => void;
+  /** Managed only. A past session ended and is awaiting an explicit start. */
+  ended?: boolean;
   /** Kill the current session and start a fresh one (new agent/model/settings take effect) */
   restart: () => void;
 }
@@ -227,6 +244,52 @@ export interface TerminalRelayHandle {
 // ---------------------------------------------------------------------------
 // Hook
 // ---------------------------------------------------------------------------
+
+interface SessionIdentity {
+  id: string;
+  reconnectToken: string | null;
+  closeToken?: string;
+}
+
+type SavedSession = SessionIdentity | { ended: true };
+
+function readSession(storageKey: string | null): SavedSession | null {
+  if (!storageKey || typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return null;
+    if (!raw.startsWith('{')) return { id: raw, reconnectToken: null }; // Legacy bare id.
+    const value = JSON.parse(raw);
+    if (value.ended === true) return { ended: true };
+    if (typeof value.id !== 'string' || !value.id) return { ended: true };
+    return {
+      id: value.id,
+      reconnectToken: typeof value.reconnectToken === 'string' ? value.reconnectToken : null,
+      closeToken: typeof value.closeToken === 'string' ? value.closeToken : undefined,
+    };
+  } catch {
+    // A managed restore with unreadable history must not spawn a replacement.
+    return { ended: true };
+  }
+}
+
+/** Best effort when closing a disconnected pane. Never reconnect or take over
+ * a live client. A relay that is offline or too old reaps the orphan by TTL. */
+function closeOrphan(url: string, session: SessionIdentity) {
+  if (!session.closeToken) return;
+  const message: TerminalSessionCloseMessage = {
+    type: 'session:close', sessionId: session.id, closeToken: session.closeToken,
+  };
+  try {
+    const ws = new WebSocket(url);
+    const timeout = setTimeout(() => ws.close(), 2000);
+    ws.onopen = () => {
+      ws.send(JSON.stringify(message));
+      ws.close();
+    };
+    ws.onclose = () => clearTimeout(timeout);
+  } catch { /* The relay's orphan timer still owns cleanup. */ }
+}
 
 export function useTerminalRelay(options: UseTerminalRelayOptions = {}): TerminalRelayHandle {
   const {
@@ -237,6 +300,7 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
     cwd: initialCwd,
     workspaceFiles,
     autoConnect = false,
+    lifecycle = 'legacy',
     sessionKey,
     orphanTTL,
     backend,
@@ -250,36 +314,43 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
     flowControl,
   } = options;
 
+  const managed = lifecycle === 'managed';
+  const wsUrl = token
+    ? `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
+    : url;
   // Persist sessionId in localStorage so it survives reload + browser restart.
   // The relay server keeps the PTY alive for orphanTTL (default 30 min).
   const storageKey = sessionKey ? `hudson.relay.${sessionKey}` : null;
-  const readPersistedSession = (): { id: string; reconnectToken: string | null } | null => {
-    if (!storageKey) return null;
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (!raw) return null;
-      if (raw.startsWith('{')) {
-        const parsed = JSON.parse(raw) as { id?: unknown; reconnectToken?: unknown };
-        if (typeof parsed.id !== 'string') return null;
-        return {
-          id: parsed.id,
-          reconnectToken: typeof parsed.reconnectToken === 'string' ? parsed.reconnectToken : null,
-        };
-      }
-      // Legacy format: bare session id from before reconnect tokens existed.
-      return { id: raw, reconnectToken: null };
-    } catch { return null; }
-  };
-  const persistSession = useCallback((id: string | null, reconnectToken: string | null = null) => {
+  const [saved] = useState(() => readSession(storageKey));
+  const [ended, setEnded] = useState(managed && !!saved && 'ended' in saved);
+  const sessionRef = useRef<SessionIdentity | null>(saved && 'id' in saved ? saved : null);
+  const persistSession = useCallback((next: SessionIdentity | null) => {
     if (!storageKey) return;
     try {
-      if (id) localStorage.setItem(storageKey, JSON.stringify({ id, reconnectToken }));
+      if (!next && managed) {
+        // A late detach/close from this pane must not erase a newer owner's proof.
+        const previous = sessionRef.current;
+        const current = readSession(storageKey);
+        if (current && 'id' in current &&
+          (current.id !== previous?.id || current.closeToken !== previous.closeToken)) return;
+        localStorage.setItem(storageKey, JSON.stringify({ ended: true }));
+      } else if (next) localStorage.setItem(storageKey, JSON.stringify(next));
       else localStorage.removeItem(storageKey);
     } catch {}
-  }, [storageKey]);
+  }, [storageKey, managed]);
+
+  const rememberSession = useCallback((next: SessionIdentity | null) => {
+    persistSession(next);
+    sessionRef.current = next;
+    setEnded(managed && !next);
+  }, [persistSession, managed]);
 
   const [status, setStatus] = useState<RelayStatus>('disconnected');
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  // A restored tab can be hidden before the first health check succeeds.
+  // Keep its close handler alive while the saved session is reconnectable.
+  const [sessionId, setSessionId] = useState<string | null>(
+    managed && saved && 'id' in saved ? saved.id : null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [cwd, setCwd] = useState(initialCwd || '~');
@@ -288,6 +359,7 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dimsRef = useRef({ cols: 80, rows: 24 });
   const initSentRef = useRef(false);
+  const readyRef = useRef(false);
   const pendingOutputRef = useRef<PendingOutput[]>([]);
   const pendingOutputCharsRef = useRef(0);
   // Guard async connect races so stale StrictMode/dev remount attempts
@@ -300,16 +372,6 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
   const outputEpochRef = useRef(0);
   const cwdRef = useRef(cwd);
   cwdRef.current = cwd;
-  // Persist sessionId (+ ownership token) across reconnects so we can resume.
-  // Lazy-init so localStorage is only read once, not on every render.
-  const persistedLoadedRef = useRef(false);
-  const persistedRef = useRef<{ id: string; reconnectToken: string | null } | null>(null);
-  if (!persistedLoadedRef.current) {
-    persistedLoadedRef.current = true;
-    persistedRef.current = readPersistedSession();
-  }
-  const sessionIdRef = useRef<string | null>(persistedRef.current?.id ?? null);
-  const reconnectTokenRef = useRef<string | null>(persistedRef.current?.reconnectToken ?? null);
   // Primary data callback (typically the TerminalRelay xterm writer).
   const dataCallbackRef = useRef<TerminalRelayOutputHandler | null>(null);
   // Additional, non-claiming subscribers (tail previews, activity trackers).
@@ -388,6 +450,12 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
   }, []);
 
   const closeCurrentSocket = useCallback(() => {
+    readyRef.current = false;
+    initSentRef.current = false;
+    if (reconnectTimer.current) {
+      clearTimeout(reconnectTimer.current);
+      reconnectTimer.current = null;
+    }
     const ws = wsRef.current;
     if (ws) {
       ws.close();
@@ -397,15 +465,30 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
 
   const disconnect = useCallback(() => {
     connectAttemptRef.current += 1;
-    if (reconnectTimer.current) {
-      clearTimeout(reconnectTimer.current);
-      reconnectTimer.current = null;
-    }
     closeCurrentSocket();
-    initSentRef.current = false;
     setStatus('disconnected');
     // Keep sessionId so we can reconnect — don't clear it
   }, [closeCurrentSocket]);
+
+  const endSession = useCallback(() => {
+    disconnect();
+    rememberSession(null);
+    setSessionId(null);
+    remoteDimensionsRef.current = null;
+    clearPendingOutput();
+  }, [disconnect, rememberSession, clearPendingOutput]);
+
+  const close = useCallback(() => {
+    if (managed && controlMode !== 'observe') {
+      if (initSentRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+        // Ordered after init/reconnect even if ready has not arrived yet.
+        send({ type: 'session:close' });
+      } else if (sessionRef.current) {
+        closeOrphan(wsUrl, sessionRef.current);
+      }
+    }
+    endSession();
+  }, [managed, controlMode, send, wsUrl, endSession]);
 
   const buildInitMessage = useCallback(() => {
     const activeCwd = cwdRef.current;
@@ -445,23 +528,30 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
     if (initSentRef.current) return;
     initSentRef.current = true;
 
-    if (sessionIdRef.current) {
+    const session = sessionRef.current;
+    if (session) {
       // Try to reconnect to existing session
       send({
         type: 'session:reconnect',
-        sessionId: sessionIdRef.current,
-        ...(reconnectTokenRef.current ? { reconnectToken: reconnectTokenRef.current } : {}),
+        sessionId: session.id,
+        ...(session.reconnectToken ? { reconnectToken: session.reconnectToken } : {}),
         cols: dimsRef.current.cols,
         rows: dimsRef.current.rows,
         clientCapabilities: [...HUDSON_TERMINAL_CLIENT_CAPABILITIES],
         ...(controlMode !== 'owner' ? { controlMode } : {}),
       });
     } else {
+      // A reload can race the server's first ready. Until we have a session id
+      // to restore, require user intent before starting a second process.
+      if (managed) persistSession(null);
       send(buildInitMessage());
     }
-  }, [send, buildInitMessage, controlMode]);
+  }, [send, buildInitMessage, controlMode, managed, persistSession]);
 
   const connect = useCallback(async () => {
+    // Repeated activation while a managed handshake is in flight must not
+    // orphan a PTY whose session:ready is already on its way.
+    if (managed && initSentRef.current && !readyRef.current && wsRef.current?.readyState === WebSocket.OPEN) return;
     const attempt = connectAttemptRef.current + 1;
     connectAttemptRef.current = attempt;
 
@@ -493,9 +583,6 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
 
     closeCurrentSocket();
 
-    const wsUrl = token
-      ? `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
-      : url;
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
     const isCurrentAttempt = () => connectAttemptRef.current === attempt && wsRef.current === ws;
@@ -519,9 +606,13 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
         switch (msg.type) {
           case 'session:ready':
             publishDimensions(msg.cols, msg.rows);
-            sessionIdRef.current = msg.sessionId;
-            reconnectTokenRef.current = typeof msg.reconnectToken === 'string' ? msg.reconnectToken : null;
-            persistSession(msg.sessionId, reconnectTokenRef.current);
+            readyRef.current = true;
+            rememberSession({
+              id: msg.sessionId,
+              reconnectToken: typeof msg.reconnectToken === 'string' ? msg.reconnectToken : null,
+              closeToken: managed && controlMode !== 'observe' && typeof msg.closeToken === 'string'
+                ? msg.closeToken : undefined,
+            });
             setSessionId(msg.sessionId);
             setStatus('connected');
             setError(null);
@@ -533,10 +624,12 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
             break;
 
           case 'session:expired': {
-            // Old session was reaped — silently create a new one with same config
-            sessionIdRef.current = null;
-            reconnectTokenRef.current = null;
-            persistSession(null);
+            if (managed) {
+              endSession();
+              break;
+            }
+            // Legacy clients automatically replace a reaped session.
+            rememberSession(null);
             initSentRef.current = false;
             // Drop buffered output from the dead session and invalidate its acks
             clearPendingOutput();
@@ -549,6 +642,7 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
 
           case 'session:error':
             // Pre-flight failure — session was never created
+            if (!readyRef.current) initSentRef.current = false;
             setStatus('error');
             setError(msg.error || 'Session failed to start');
             break;
@@ -559,11 +653,7 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
             break;
 
           case 'session:exit':
-            sessionIdRef.current = null;
-            reconnectTokenRef.current = null;
-            persistSession(null);
-            clearPendingOutput();
-            setSessionId(null);
+            endSession();
             setExitCode(msg.exitCode ?? null);
             if (msg.exitCode !== 0) {
               setStatus('error');
@@ -575,10 +665,7 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
 
           case 'session:detached':
             // Another client took over our session
-            sessionIdRef.current = null;
-            reconnectTokenRef.current = null;
-            persistSession(null);
-            setSessionId(null);
+            endSession();
             break;
         }
       } catch {}
@@ -590,6 +677,7 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
       }
       wsRef.current = null;
       initSentRef.current = false;
+      readyRef.current = false;
       // Don't overwrite an error status on close
       setStatus((prev) => prev === 'error' ? prev : 'disconnected');
     };
@@ -601,17 +689,16 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
       setStatus('error');
       setError('Could not connect to relay');
     };
-  }, [url, healthUrl, token, sendInitOrReconnect, closeCurrentSocket, send, pushOutput, buildInitMessage, persistSession, clearPendingOutput, publishDimensions]);
+  }, [url, healthUrl, wsUrl, managed, controlMode, sendInitOrReconnect, closeCurrentSocket, send, pushOutput, buildInitMessage, rememberSession, endSession, clearPendingOutput, publishDimensions]);
 
   const sendInput = useCallback((data: string) => {
-    if (controlMode === 'observe') return;
+    if (controlMode === 'observe' || (managed && !readyRef.current)) return;
     send({ type: 'terminal:input', data });
-  }, [controlMode, send]);
+  }, [controlMode, managed, send]);
 
   const sendLine = useCallback((text: string) => {
-    if (controlMode === 'observe') return;
-    send({ type: 'terminal:input', data: text + '\r' });
-  }, [controlMode, send]);
+    sendInput(text + '\r');
+  }, [sendInput]);
 
   const resize = useCallback((cols: number, rows: number) => {
     dimsRef.current = { cols, rows };
@@ -653,7 +740,7 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
   useEffect(() => {
     // Only auto-connect if explicitly requested — don't auto-reconnect
     // just because a stale session ID exists in localStorage
-    if (autoConnect) {
+    if (autoConnect && !ended) {
       connect();
     }
     return () => {
@@ -664,12 +751,7 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
 
   // Restart: disconnect, clear session, reconnect fresh
   const restart = useCallback(() => {
-    disconnect();
-    sessionIdRef.current = null;
-    reconnectTokenRef.current = null;
-    setSessionId(null);
-    persistSession(null);
-    clearPendingOutput();
+    close();
     setError(null);
     setExitCode(null);
     // Small delay to let the WebSocket close before reconnecting. Tracked in
@@ -679,7 +761,7 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
       reconnectTimer.current = null;
       connect();
     }, 200);
-  }, [disconnect, connect, persistSession, clearPendingOutput]);
+  }, [close, connect]);
 
   return {
     status,
@@ -698,5 +780,6 @@ export function useTerminalRelay(options: UseTerminalRelayOptions = {}): Termina
     connect,
     disconnect,
     restart,
+    ...(managed ? { close, ended } : {}),
   };
 }

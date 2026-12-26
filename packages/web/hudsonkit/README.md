@@ -111,6 +111,33 @@ function AdminApp() {
 - **createHudsonCache** - typed cache with TTL, stale-while-revalidate, in-flight dedupe, tags, and optional local/session storage
 - **chrome** - Design tokens and styling constants
 
+### Terminal tabs
+
+Use a stable, unique session key for each restorable tab. Inside a HudsonKit
+`TabArea`, the terminal follows group focus and stays mounted while live.
+Selecting a different tab keeps its process and scrollback. Explicit close
+stops an owned local shell or detaches the bridge to a multiplexer.
+An observer can only disconnect.
+
+```tsx
+import { TerminalRelay, useTerminalRelay } from 'hudsonkit/terminal';
+
+function Shell({ id }: { id: string }) {
+  const relay = useTerminalRelay({
+    lifecycle: 'managed', sessionKey: id, autoConnect: true, agent: 'shell',
+  });
+  return <TerminalRelay relay={relay} />;
+}
+```
+
+Outside a tab area, keep the component mounted inside
+`<TerminalPanel active={visible}>` and call `relay.close?.()` only on an
+explicit close. Unmount and `disconnect()` leave the session reconnectable.
+The next launch resumes a live session. After exit, expiry or close it waits
+for **Start new shell**. Without a session key, the hook has no restore history.
+Older relays and unreachable servers fall back to their orphan timeout.
+Existing clients keep the legacy lifecycle until they opt in.
+
 ### Cache
 
 ```tsx

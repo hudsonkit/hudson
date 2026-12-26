@@ -50,6 +50,7 @@ export const RELAY_CAPABILITIES = [
   'backend:tmux',
   'backend:zellij',
   'control-mode:observe',
+  'session:close',
 ] as const;
 
 // ---------------------------------------------------------------------------
@@ -72,6 +73,8 @@ export interface Session {
   orphanTTL: number;
   /** Secret required to reattach to this session (proves ownership on reconnect). */
   reconnectToken: string;
+  /** Only the most recent writable attachment may retire an orphan. */
+  closeToken?: string;
   /** PTY backend type. */
   backend: 'pty' | 'tmux' | 'zellij';
   /** Client control intent. */
@@ -99,17 +102,30 @@ function generateId(): string {
   return randomBytes(8).toString('hex');
 }
 
-function generateReconnectToken(): string {
+function generateToken(): string {
   return randomBytes(16).toString('hex');
 }
 
 /** Constant-time check of a client-supplied reconnect token against the session's. */
 export function verifyReconnectToken(session: Session, token: unknown): boolean {
+  return matchesToken(session.reconnectToken, token);
+}
+
+function matchesToken(secret: string | undefined, token: unknown): boolean {
+  if (!secret) return false;
   if (typeof token !== 'string' || token.length === 0) return false;
-  const expected = Buffer.from(session.reconnectToken, 'utf8');
+  const expected = Buffer.from(secret, 'utf8');
   const supplied = Buffer.from(token, 'utf8');
   if (expected.length !== supplied.length) return false;
   return timingSafeEqual(expected, supplied);
+}
+
+/** A disconnect preserves the PTY. Explicit close retires it without taking over any socket. */
+export function closeSession(session: Session, ws: RelaySocket, closeToken?: string): boolean {
+  if (session.controlMode === 'observe') return false;
+  if (session.ws ? !sessionOwnsSocket(session, ws) : !matchesToken(session.closeToken, closeToken)) return false;
+  destroy(session.id);
+  return true;
 }
 
 /** Session names get passed to tmux/zellij CLIs — keep them boring. */
@@ -675,7 +691,8 @@ export function createSession(ws: RelaySocket, msg: SessionInitMessage): Session
     id,
     pty: ptyProcess,
     ws,
-    reconnectToken: generateReconnectToken(),
+    reconnectToken: generateToken(),
+    closeToken: controlMode === 'observe' ? undefined : generateToken(),
     outputBuffer: '',
     cols,
     rows,
@@ -699,6 +716,7 @@ export function createSession(ws: RelaySocket, msg: SessionInitMessage): Session
   const startTime = Date.now();
 
   ptyProcess.onData((data: string) => {
+    if (sessions.get(id) !== session) return;
     // Append to rolling buffer (cap at MAX_BUFFER_SIZE, cut on a safe boundary)
     session.outputBuffer = truncateOutputBuffer(session.outputBuffer + data, MAX_BUFFER_SIZE);
 
@@ -707,6 +725,9 @@ export function createSession(ws: RelaySocket, msg: SessionInitMessage): Session
   });
 
   ptyProcess.onExit(({ exitCode }: { exitCode: number; signal?: number }) => {
+    // Explicit destroy has already retired this bridge. A delayed exit must
+    // not send a spurious error or install a new reap timer.
+    if (sessions.get(id) !== session) return;
     session.exited = true;
     session.exitCode = exitCode;
 
@@ -747,6 +768,7 @@ export function attachSession(session: Session, ws: RelaySocket, cols?: number, 
   resetSessionFlowControl(session);
   session.flowControlEnabled = clientSupportsAck(clientCapabilities);
   session.ws = ws;
+  session.closeToken = session.controlMode === 'observe' ? undefined : generateToken();
 
   // Resize if the client has different dimensions
   if (cols && rows) {
@@ -802,13 +824,17 @@ export function scheduleReap(session: Session, delay: number) {
 export function destroy(sessionId: string) {
   const session = sessions.get(sessionId);
   if (!session) return;
+  sessions.delete(sessionId);
+  session.ws = null;
+  session.closeToken = undefined;
   if (session.reapTimer) clearTimeout(session.reapTimer);
   resetSessionFlowControl(session);
-  try { session.pty.kill(); } catch {}
+  if (!session.exited) {
+    try { session.pty.kill(); } catch {}
+  }
   if (session.zellijLayoutPath) {
     try { rmSync(pathDirname(session.zellijLayoutPath), { recursive: true, force: true }); } catch {}
   }
-  sessions.delete(sessionId);
   if (session.backend === 'tmux') {
     console.log(`[relay] Session ${sessionId} bridge destroyed (tmux session '${session.tmuxSession}' still alive)`);
     if (session.tmuxSession) markMuxSessionDetached('tmux', session.tmuxSession);
