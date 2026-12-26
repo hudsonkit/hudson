@@ -111,6 +111,36 @@ function AdminApp() {
 - **createHudsonCache** - typed cache with TTL, stale-while-revalidate, in-flight dedupe, tags, and optional local/session storage
 - **chrome** - Design tokens and styling constants
 
+### Restoring a workspace
+
+Give each workspace and window a stable key and keep the store instance
+across renders. A new store or key starts a separate load. Call
+`tabs.current?.flush()` before native quit. The browser also flushes pending
+edits on page hide.
+
+```tsx
+import { TabArea, createLocalTabStore } from 'hudsonkit/workspace';
+
+const store = createLocalTabStore();
+<TabArea apps={apps} store={store} storeKey={{ workspaceId, windowId }} />
+```
+
+Tab order, split proportions, dock visibility and selections come back together.
+A missing selection falls back to the first tab in its group. Hidden groups
+keep their selection while the first visible group takes over lost focus.
+For a custom host, pass ordered groups to `restoreWorkspaceSelection` and
+set `hostSelected` for a page outside the tab strip.
+
+To receive the first keystroke, mark one focusable control inside the active
+panel with `data-hudson-restore-focus`. The selected tab button is the fallback.
+This handoff runs once after restore and leaves a focused editor alone.
+`controller.restored` distinguishes a saved layout from a fresh workspace.
+
+The local store backs up unreadable JSON under the same key with an
+`.unreadable` suffix. Failed reads, failed backups and newer layout versions
+leave the session in memory and protect the original. A custom store should
+return `null` only for a missing snapshot and reject a failed read.
+
 ### Terminal tabs
 
 Use a stable, unique session key for each restorable tab. Inside a HudsonKit

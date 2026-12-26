@@ -352,6 +352,37 @@ describe('browserTabApp', () => {
     expect(browserTabApp({ id: 'scout-browser' }).id).toBe('scout-browser');
   });
 
+  it('only reopens explicit web destinations without credentials', () => {
+    for (const url of ['https://', 'http:///path', 'https://host:99999', 'https://bad\nhost', 'https://user:pass@host/', 'https://\\host', 'localhost:5173']) {
+      expect(readBrowserTabParams({ url })).toBeNull();
+    }
+    for (const url of ['http://localhost:5173/work?panel=main#draft', 'https://example.org/a%20b']) {
+      expect(readBrowserTabParams({ url })).toEqual({ url });
+    }
+  });
+
+  it('leaves search focused if the user moved there while the guest policy was loading', async () => {
+    withWebviewTag();
+    const channels = hostChannels(['hudson.browser', 'hudson.guests']);
+    let resolve!: (served: boolean) => void;
+    const pending = new Promise<boolean>(done => { resolve = done; });
+    const { container } = renderWith(
+      { ...WEB_ADAPTER, channels: { ...channels, has: () => pending } },
+      <>
+        <input aria-label="Search" />
+        <BrowserView url="https://example.com/" partition="persist:hudson-browser" />
+      </>,
+    );
+    const placeholder = container.querySelector<HTMLElement>('[data-hudson-restore-focus]')!;
+    placeholder.focus();
+    expect(document.activeElement).toBe(placeholder);
+    const search = screen.getByLabelText('Search');
+    search.focus();
+    await act(async () => resolve(true));
+    await screen.findByLabelText('Address');
+    expect(document.activeElement).toBe(search);
+  });
+
   it('shows its page in a TabArea, with the partition and live options it was given', async () => {
     withWebviewTag();
     const useOptions = vi.fn(() => ({ suggestions: [] }));

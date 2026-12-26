@@ -365,6 +365,51 @@ describe('TabArea', () => {
 });
 
 describe('TabArea persistence', () => {
+  it('restores focus inside the selected split once and leaves later edits alone', async () => {
+    function Editor() {
+      return <input data-hudson-restore-focus="" aria-label={useTab().instanceId} />;
+    }
+    const store = createMemoryTabStore({
+      'hudson.tabs:ws:main': {
+        instances: ['a', 'b'].map(instanceId => ({ instanceId, appId: 'editor' })),
+        layout: {
+          version: 1, focusedGroup: 'right', docks: {},
+          root: {
+            type: 'split', id: 'split', direction: 'row', sizes: [0.6, 0.4],
+            children: [
+              { type: 'group', id: 'left', tabs: ['a'], active: 'a' },
+              { type: 'group', id: 'right', tabs: ['b'], active: 'b' },
+            ],
+          },
+        },
+        recentlyClosed: [],
+      },
+    });
+    const { ref } = renderArea({ store, storeKey: { workspaceId: 'ws' }, apps: [makeApp('editor', Editor)] });
+    const right = await screen.findByRole('textbox', { name: 'b' });
+    await waitFor(() => expect(right).toHaveFocus());
+    const left = screen.getByRole('textbox', { name: 'a' });
+    act(() => left.focus());
+    act(() => void ref.current!.open({ appId: 'editor' }, { inactive: true }));
+    expect(left).toHaveFocus();
+  });
+
+  it('preserves an existing search selection while a workspace loads', async () => {
+    render(<input aria-label="Search" />);
+    const search = screen.getByRole('textbox', { name: 'Search' });
+    search.focus();
+    const store = createMemoryTabStore({
+      'hudson.tabs:ws:main': {
+        layout: createLayout(() => 'group', ['x']),
+        instances: [{ instanceId: 'x', appId: 'counter' }],
+        recentlyClosed: [],
+      },
+    });
+    renderArea({ store, storeKey: { workspaceId: 'ws' } });
+    await screen.findByText('counter:0:visible');
+    expect(search).toHaveFocus();
+  });
+
   it('restores a saved workspace, with tombstones for unknown apps', async () => {
     const newId = (() => {
       let n = 0;
@@ -383,6 +428,7 @@ describe('TabArea persistence', () => {
     await waitFor(() => expect(tabNames()).toEqual(['Old tool', 'saved one']));
     expect(screen.getByText('The app for this tab isn’t available here.')).toBeInTheDocument();
     expect(mounts).toEqual([]);
+    expect(screen.getAllByRole('tab')[0]).toHaveFocus();
   });
 
   it('keeps a tab opened before the saved workspace loads', async () => {

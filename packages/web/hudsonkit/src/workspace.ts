@@ -172,6 +172,7 @@ export { planSleep, createAwakeClock, resolveTabLifecycle, DEFAULT_TAB_LIFECYCLE
 export type { TabLifecycleOptions, TabContentState, SleepCandidate, AwakeClock } from './workspace/tabs/lifecycle';
 export { createLocalTabStore, createMemoryTabStore, createTabSaver, tabStorageKey } from './workspace/tabs/store';
 export type { TabSaver } from './workspace/tabs/store';
+export { restoreWorkspaceSelection, type WorkspaceGroup } from './workspace/tabs/workspaceSelection';
 export { restoreTabState, migrateInstance, resolvePlacement, reopenPlacement } from './workspace/tabs/restore';
 export type { RestoredTabs, TombstoneReason } from './workspace/tabs/restore';
 export { AppProviderStack, useAppHooks } from './workspace/shared/appHost';

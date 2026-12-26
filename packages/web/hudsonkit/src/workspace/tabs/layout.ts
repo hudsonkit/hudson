@@ -14,6 +14,7 @@ import type {
   TabLayoutSnapshot,
   TabSplitNode,
 } from '../../types/tabs';
+import { restoreWorkspaceSelection } from './workspaceSelection';
 
 export type NewId = () => string;
 
@@ -500,20 +501,22 @@ export function repairLayout(input: unknown, known: ReadonlySet<string>, newId: 
     const tabs: string[] = [];
     for (const t of Array.isArray(raw.tabs) ? raw.tabs : []) {
       if (typeof t !== 'string' || !known.has(t) || seen.has(t)) {
-        dropped.push(String(t));
+        dropped.push(typeof t === 'object' && t !== null ? '[invalid tab]' : String(t));
         repaired = true;
         continue;
       }
       seen.add(t);
       tabs.push(t);
     }
-    const active = typeof raw.active === 'string' && tabs.includes(raw.active) ? raw.active : (tabs[0] ?? null);
+    const active = typeof raw.active === 'string' ? raw.active : null;
     if (active !== raw.active) repaired = true;
     return { type: 'group', id: freshId(raw.id), tabs, active };
   };
 
-  const fixNode = (raw: unknown): TabLayoutNode | null => {
-    if (!raw || typeof raw !== 'object') {
+  const fixNode = (raw: unknown, depth = 0): TabLayoutNode | null => {
+    // Lost instances are recovered by restoreTabState. Bound recursion even for
+    // malformed input supplied by an external store.
+    if (depth > 128 || !raw || typeof raw !== 'object') {
       repaired = true;
       return null;
     }
@@ -531,7 +534,7 @@ export function repairLayout(input: unknown, known: ReadonlySet<string>, newId: 
       const kids: TabLayoutNode[] = [];
       const sizes: number[] = [];
       r.children.forEach((c, i) => {
-        const fixed = fixNode(c);
+        const fixed = fixNode(c, depth + 1);
         if (fixed) {
           kids.push(fixed);
           sizes.push(typeof rawSizes[i] === 'number' ? (rawSizes[i] as number) : NaN);
@@ -544,7 +547,8 @@ export function repairLayout(input: unknown, known: ReadonlySet<string>, newId: 
       }
       const direction = r.direction === 'column' ? 'column' : 'row';
       const normalised = normalise(sizes);
-      if (normalised.some((s, i) => Math.abs(s - (sizes[i] ?? NaN)) > 1e-9)) repaired = true;
+      if (r.direction !== direction || rawSizes.length !== kids.length ||
+          normalised.some((s, i) => !Number.isFinite(sizes[i]) || Math.abs(s - sizes[i]!) > 1e-9)) repaired = true;
       return { type: 'split', id: freshId(r.id), direction, children: kids, sizes: normalised };
     }
     repaired = true;
@@ -572,12 +576,18 @@ export function repairLayout(input: unknown, known: ReadonlySet<string>, newId: 
 
   const layout: TabLayoutSnapshot = { version: 1, root, docks, focusedGroup: '' };
   const focused = typeof src.focusedGroup === 'string' ? src.focusedGroup : '';
-  const target = allGroups(layout).find((g) => g.id === focused);
-  const dockHidden = target && DOCKS.some((d) => docks[d]?.group.id === focused && !docks[d]!.visible);
-  if (target && !dockHidden) layout.focusedGroup = focused;
-  else {
-    repaired = true;
-    layout.focusedGroup = mainGroups(layout)[0]!.id;
-  }
+  const groups = allGroups(layout);
+  const visible = new Set(visibleGroups(layout));
+  const selection = restoreWorkspaceSelection(groups.map(group => ({
+    ...group, visible: visible.has(group),
+  })), focused);
+  // The root always contains at least one visible main group.
+  layout.focusedGroup = selection.focusedGroup!;
+  if (layout.focusedGroup !== focused) repaired = true;
+  groups.forEach((group, i) => {
+    const active = selection.active[i] ?? null;
+    if (group.active !== active) repaired = true;
+    group.active = active;
+  });
   return { layout, dropped, repaired };
 }

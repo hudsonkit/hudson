@@ -1,0 +1,47 @@
+[
+  {
+    "name": "keep the selected browser and focus the visible terminal split",
+    "groups": [
+      { "id": "main", "tabs": ["notes", "browser"], "active": "browser", "visible": true },
+      { "id": "side", "tabs": ["shell", "logs"], "active": "shell", "visible": true }
+    ],
+    "focusedGroup": "side",
+    "expected": { "focusedGroup": "side", "active": ["browser", "shell"] }
+  },
+  {
+    "name": "preserve a hidden dock selection and focus the first visible group",
+    "groups": [
+      { "id": "dock", "tabs": ["logs", "shell"], "active": "shell", "visible": false },
+      { "id": "main", "tabs": ["browser"], "active": "browser", "visible": true }
+    ],
+    "focusedGroup": "dock",
+    "expected": { "focusedGroup": "main", "active": ["shell", "browser"] }
+  },
+  {
+    "name": "resolve stale and cross-group tabs in display order within each group",
+    "groups": [
+      { "id": "main", "tabs": ["notes", "browser"], "active": "gone", "visible": true },
+      { "id": "side", "tabs": ["shell", "logs"], "active": "browser", "visible": true },
+      { "id": "lower", "tabs": ["other"], "active": null, "visible": true }
+    ],
+    "focusedGroup": "gone",
+    "expected": { "focusedGroup": "main", "active": ["notes", "shell", "other"] }
+  },
+  {
+    "name": "a host destination can own focus without activating a background tab",
+    "groups": [
+      { "id": "main", "tabs": ["notes"], "active": null, "hostSelected": true, "visible": true },
+      { "id": "side", "tabs": [], "active": "gone", "visible": true }
+    ],
+    "focusedGroup": "main",
+    "expected": { "focusedGroup": "main", "active": [null, null] }
+  },
+  {
+    "name": "no visible group means no keyboard handoff",
+    "groups": [
+      { "id": "dock", "tabs": ["shell"], "active": null, "visible": false }
+    ],
+    "focusedGroup": null,
+    "expected": { "focusedGroup": null, "active": ["shell"] }
+  }
+]

@@ -44,6 +44,13 @@ function isInstance(value: unknown): value is AppInstance {
   return typeof v.instanceId === 'string' && v.instanceId !== '' && typeof v.appId === 'string';
 }
 
+function withoutInvalidTitle(instance: AppInstance): AppInstance {
+  if (instance.title === undefined || typeof instance.title === 'string') return instance;
+  const clean = { ...instance };
+  delete clean.title;
+  return clean;
+}
+
 /**
  * Validate each tab on its own. Unknown apps and rejected params become
  * tombstones; everything else restores normally. Instances missing from the
@@ -68,17 +75,20 @@ export function restoreTabState(
       repaired = true;
       continue;
     }
+    // Preserve the pane even if its optional display title cannot render.
+    const instance = withoutInvalidTitle(raw);
+    if (instance !== raw) repaired = true;
     seen.add(raw.instanceId);
     const app = apps.get(raw.appId);
     if (!app) {
       tombstones.set(raw.instanceId, 'unknown-app');
-      instances.push(raw);
+      instances.push(instance);
       continue;
     }
-    const migrated = migrateInstance(raw, app);
+    const migrated = migrateInstance(instance, app);
     if (migrated === null) {
       tombstones.set(raw.instanceId, 'params-rejected');
-      instances.push(raw);
+      instances.push(instance);
       continue;
     }
     if (migrated !== raw) repaired = true;
@@ -99,9 +109,22 @@ export function restoreTabState(
     }
   }
 
-  const recentlyClosed: ClosedTab[] = (Array.isArray(src.recentlyClosed) ? src.recentlyClosed : [])
-    .filter((c): c is ClosedTab => !!c && isInstance(c.instance) && !known.has(c.instance.instanceId))
-    .slice(0, RECENTLY_CLOSED_LIMIT);
+  // Reopen uses both the instance and its original placement. Bad history
+  // must not crash a later reopen or reintroduce an already-owned tab ID.
+  const recentlyClosed: ClosedTab[] = [];
+  const history = Array.isArray(src.recentlyClosed) ? src.recentlyClosed : [];
+  for (const closed of history) {
+    if (recentlyClosed.length >= RECENTLY_CLOSED_LIMIT) break;
+    const from = closed?.from;
+    if (!isInstance(closed?.instance) || seen.has(closed.instance.instanceId) ||
+        typeof from?.group !== 'string' || !Number.isSafeInteger(from.index) || from.index < 0 ||
+        (from.dock !== undefined && from.dock !== 'right' && from.dock !== 'bottom')) continue;
+    seen.add(closed.instance.instanceId);
+    const instance = withoutInvalidTitle(closed.instance);
+    if (instance !== closed.instance) repaired = true;
+    recentlyClosed.push({ instance, from });
+  }
+  if (history.length !== recentlyClosed.length) repaired = true;
 
   const state: TabWorkspaceState = { instances, layout, recentlyClosed };
   if (src.hostState && typeof src.hostState === 'object') state.hostState = src.hostState;

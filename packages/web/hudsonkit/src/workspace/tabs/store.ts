@@ -16,25 +16,38 @@ export function tabStorageKey(key: TabStoreKey): string {
   return `hudson.tabs:${key.workspaceId}:${key.windowId}`;
 }
 
+// Check before inspecting instances: a newer format may have moved them.
+export function assertSupportedTabLayout(value: unknown): void {
+  const version = (value as TabWorkspaceState | null)?.layout?.version;
+  if (version && version > 1) throw new Error(`Unsupported tab layout version ${version}`);
+}
+
 export function createLocalTabStore(): TabStore {
   return {
     async load(key) {
       const storageKey = tabStorageKey(key);
-      const raw = safeLocalStorage.getItem(storageKey);
-      if (!raw) return null;
+      // Let storage errors reject the load. Treating an access failure as
+      // a missing key would allow the controller to overwrite the original.
+      if (typeof window === 'undefined') return null;
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw === null) return null;
+      let parsed: unknown;
       try {
-        const parsed = JSON.parse(raw) as unknown;
-        if (!parsed || typeof parsed !== 'object' || !Array.isArray((parsed as TabWorkspaceState).instances)) {
-          throw new Error('not a tab workspace');
-        }
-        return parsed as TabWorkspaceState;
+        parsed = JSON.parse(raw);
       } catch {
-        safeLocalStorage.setItem(`${storageKey}.unreadable`, raw);
+        // Malformed JSON follows the same recovery path as an invalid shape.
+      }
+      assertSupportedTabLayout(parsed);
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray((parsed as TabWorkspaceState).instances)) {
+        if (!safeLocalStorage.setItem(`${storageKey}.unreadable`, raw)) throw new Error('Could not back up unreadable tab workspace');
         return null;
       }
+      return parsed as TabWorkspaceState;
     },
     async save(key, state) {
-      safeLocalStorage.setItem(tabStorageKey(key), JSON.stringify(state));
+      if (!safeLocalStorage.setItem(tabStorageKey(key), JSON.stringify(state))) {
+        throw new Error('Could not save tab workspace');
+      }
     },
   };
 }

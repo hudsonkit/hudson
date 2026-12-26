@@ -169,7 +169,6 @@ export function TabAreaView({
   // Layout changes can move a box without resizing it, which ResizeObserver
   // misses, so re-measure after every commit. measure() bails out when
   // nothing moved, so this settles in one extra render at most.
-  // eslint-disable-next-line react-hooks/set-state-in-effect -- DOM measurement must run after layout; see above
   useLayoutEffect(() => measure());
 
   // --- activities ----------------------------------------------------------------
@@ -247,6 +246,34 @@ export function TabAreaView({
   }, []);
   useTabLifecycle({ controller, visibleIds, options: lifecycle, focusedTab, clock: lifecycleClock });
 
+  // Restore once, after the selected panel has a box. A delayed store read
+  // must never take the cursor from an editor or an already focused guest.
+  const restoredFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!controller.restored) {
+      restoredFocus.current = false;
+      return;
+    }
+    const root = rootRef.current;
+    if (!root || restoredFocus.current) return;
+    const doc = root.ownerDocument;
+    const active = findGroup(layout, focusedGroupId)?.active;
+    if (!active || doc.activeElement !== doc.body || controller.pendingClose) {
+      restoredFocus.current = true;
+      return;
+    }
+    if (!rects.has(focusedGroupId)) return;
+    restoredFocus.current = true;
+    const panel = Array.from(root.querySelectorAll<HTMLElement>('[data-tab-panel]')).find(
+      (p) => p.dataset.tabPanel === active && !p.hidden && p.closest('[data-tab-area]') === root,
+    );
+    const target = panel?.querySelector<HTMLElement>('[data-hudson-restore-focus]');
+    if (target && target.closest('[data-tab-area]') === root && !target.closest('[inert], [hidden]')) {
+      target.focus({ preventScroll: true });
+    }
+    if (doc.activeElement === doc.body) focusTabButton(root, active);
+  }, [controller.restored, controller.pendingClose, layout, focusedGroupId, rects]);
+
   // Listen for a real close while a tab or its pane owns focus. A move may
   // also remove the button from the DOM, but never runs onClose.
   const returnFocus = useRef<ReturnType<typeof closeOrigin> | null>(null);
@@ -282,8 +309,7 @@ export function TabAreaView({
       origin.element.focus();
     } else if (origin.tabId) {
       const group = (origin.groupId && findGroup(layout, origin.groupId)) || findGroup(layout, focusedGroupId);
-      const buttons = root.querySelectorAll<HTMLElement>('[data-tab-id][aria-selected="true"]');
-      Array.from(buttons).find((b) => b.dataset.tabId === group?.active && b.closest('[data-tab-area]') === root)?.focus();
+      if (group?.active) focusTabButton(root, group.active);
     }
   }, [controller.pendingClose, layout, focusedGroupId]);
 
@@ -511,6 +537,11 @@ interface Rect {
   top: number;
   width: number;
   height: number;
+}
+
+function focusTabButton(root: HTMLElement, id: string) {
+  const buttons = root.querySelectorAll<HTMLElement>('[data-tab-id][aria-selected="true"]');
+  Array.from(buttons).find((b) => b.dataset.tabId === id && b.closest('[data-tab-area]') === root)?.focus();
 }
 
 function sameRects(a: ReadonlyMap<string, Rect>, b: ReadonlyMap<string, Rect>): boolean {

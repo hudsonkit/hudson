@@ -62,7 +62,7 @@ import {
   restoreTabState,
   type TombstoneReason,
 } from './restore';
-import { createTabSaver } from './store';
+import { assertSupportedTabLayout, createTabSaver, type TabSaver } from './store';
 
 // --- ids -------------------------------------------------------------------
 
@@ -105,7 +105,7 @@ export interface TabsHandle extends TabsApi {
 
 export interface TabsControllerOptions {
   apps: readonly HudsonApp[];
-  /** Where to persist. Omit to keep tabs in memory only. */
+  /** Keep the store stable. Changing it or its key loads another workspace. Omit for in-memory tabs. */
   store?: TabStore;
   storeKey?: Partial<TabStoreKey>;
   /** Tabs to open when nothing was saved. */
@@ -137,6 +137,8 @@ interface ControllerState {
 
 export interface TabsController {
   ready: boolean;
+  /** A saved workspace was loaded for the current store and key. */
+  restored: boolean;
   /** Changes whenever a work or awake hold is added or released. */
   holdsVersion: number;
   state: ControllerState;
@@ -258,16 +260,25 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
 
   const apps = useMemo(() => new Map(appList.map((a) => [a.id, a])), [appList]);
   const [state, setState] = useState<ControllerState>(() => initialControllerState(newGroupId));
-  // Ready once the current store key has loaded; a new key is not ready until it loads.
-  const loadKey = `${workspaceId}\u0000${windowId}`;
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
-  const ready = !store || loadedKey === loadKey;
-  // Whether opens apply now. The load effect sets it, in the same tick it takes the early opens.
-  const readyRef = useRef(!store);
-  // Tabs opened before the store has loaded: the load would replace them, so
-  // they wait and open on top of what it restores.
-  const earlyOpensRef = useRef<Array<{ request: OpenTabRequest; opts: OpenTabOptions; instanceId: string }>>([]);
+  // A -> B -> A starts a new load even if B never finished. Reset before
+  // rendering children so they never see another workspace's tabs or dialog.
+  const [source, setSource] = useState(() => ({ store, workspaceId, windowId }));
+  const [status, setStatus] = useState<'loading' | 'fresh' | 'restored'>(store ? 'loading' : 'fresh');
   const [pendingClose, setPendingClose] = useState<string | null>(null);
+  if (source.store !== store || source.workspaceId !== workspaceId || source.windowId !== windowId) {
+    setSource({ store, workspaceId, windowId });
+    setState(initialControllerState(newGroupId));
+    setStatus(store ? 'loading' : 'fresh');
+    setPendingClose(null);
+  }
+  const ready = status !== 'loading';
+  const restored = status === 'restored';
+
+  // Queue opens until this load completes. Keep them through StrictMode
+  // effect replay, but discard them when switching workspaces.
+  type EarlyOpen = { request: OpenTabRequest; opts: OpenTabOptions; instanceId: string };
+  const sourceRef = useRef(source);
+  const earlyOpensRef = useRef<EarlyOpen[] | null>(store ? [] : null);
 
   // Latest values for callbacks that must stay stable.
   // stateRef is also advanced inside `update`, so callbacks in the same tick see the newest state.
@@ -285,6 +296,17 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   const awakeHoldsRef = useRef(new Map<string, Map<symbol, string>>());
   const sleepHandlersRef = useRef(new Map<string, Set<() => void>>());
   const [holdsVersion, setHoldsVersion] = useState(0);
+  useIsomorphicLayoutEffect(() => {
+    if (sourceRef.current === source) return;
+    sourceRef.current = source;
+    earlyOpensRef.current = source.store ? [] : null;
+    // A different workspace can reuse the same tab IDs. Switching does
+    // not close or sleep those tabs and must not transfer their handlers.
+    holdsRef.current.clear();
+    awakeHoldsRef.current.clear();
+    closeHandlersRef.current.clear();
+    sleepHandlersRef.current.clear();
+  }, [source]);
 
   /** Apply a change to the controller state; keeps the mounted set current. */
   const update = useCallback((fn: (s: ControllerState) => ControllerState) => {
@@ -349,7 +371,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
 
   const open = useCallback(
     (request: OpenTabRequest, opts: OpenTabOptions = {}): string => {
-      if (opts.reuse) {
+      if (opts.reuse && !earlyOpensRef.current) {
         const fn = appsRef.current.get(request.appId)?.tab?.reuseKey;
         const key = fn ? fn(request.params) : null;
         const existing = key !== null ? findInstance(request.appId, key) : undefined;
@@ -359,7 +381,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
         }
       }
       const instanceId = optsRef.current.newInstanceId(request.appId);
-      if (!readyRef.current) earlyOpensRef.current.push({ request, opts, instanceId });
+      if (earlyOpensRef.current) earlyOpensRef.current.push({ request, opts, instanceId });
       else updateWs((ws) => openInto(ws, request, opts, instanceId));
       return instanceId;
     },
@@ -624,50 +646,57 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
 
   // --- persistence ---------------------------------------------------------------
 
-  const saver = useMemo(
-    () => (store ? createTabSaver(store, { workspaceId, windowId }, undefined, (e) => console.error('[Hudson] tab save failed:', e)) : null),
-    [store, workspaceId, windowId],
-  );
-
+  const saver = useRef<TabSaver | null>(null);
   useEffect(() => {
+    const { store, workspaceId, windowId } = source;
     if (!store) return;
-    readyRef.current = false;
+    const key = { workspaceId, windowId };
     let cancelled = false;
-    store
-      .load({ workspaceId, windowId })
-      .catch((error: unknown) => {
-        console.error('[Hudson] tab restore failed:', error);
-        return null;
-      })
-      .then((saved) => {
-        if (cancelled) return;
-        const { newGroupId: gid, newInstanceId: iid, initialTabs: seed } = optsRef.current;
-        const early = earlyOpensRef.current.splice(0);
-        readyRef.current = true;
-        const openEarly = (ws: TabWorkspaceState) => early.reduce((next, e) => openInto(next, e.request, e.opts, e.instanceId), ws);
-        if (saved) {
-          const restored = restoreTabState(saved, appsRef.current, gid);
-          update(() => ({ ws: openEarly(restored.state), mounted: new Set(), sleeping: new Set(), tombstones: restored.tombstones, meta: new Map() }));
-        } else {
-          let ws = emptyTabState(gid);
-          // Seed tabs only when nothing else asked to open.
-          for (const t of early.length ? [] : seed ?? []) {
-            if (appsRef.current.has(t.appId)) ws = openInto(ws, t, { placement: t.placement, inactive: ws.instances.length > 0 }, iid(t.appId));
-          }
-          update(() => ({ ...initialControllerState(gid), ws: openEarly(ws) }));
+    const load = async () => {
+      let snapshot: ReturnType<typeof restoreTabState> | null = null;
+      try {
+        const saved = await store.load(key);
+        if (cancelled || sourceRef.current !== source) return;
+        assertSupportedTabLayout(saved);
+        if (saved !== null) {
+          // A custom store may have returned a partial document. Only a
+          // confirmed absence permits opening the seed tabs.
+          if (!Array.isArray(saved?.instances)) throw new Error('Missing workspace instances');
+          snapshot = restoreTabState(saved, appsRef.current, optsRef.current.newGroupId);
         }
-        setLoadedKey(`${workspaceId}\u0000${windowId}`);
-      });
+        // Own the saver for this successful load only. A failed read must
+        // never be overwritten with a new workspace, even on quit.
+        saver.current = createTabSaver(store, key, undefined, (e) => console.error('[Hudson] tab save failed:', e));
+      } catch (error) {
+        if (cancelled || sourceRef.current !== source) return;
+        console.error('[Hudson] tab restore failed:', error);
+      }
+      const { newGroupId: gid, newInstanceId: iid, initialTabs: seed } = optsRef.current;
+      const early = earlyOpensRef.current ?? [];
+      earlyOpensRef.current = null;
+      let ws = snapshot?.state ?? emptyTabState(gid);
+      if (saver.current && !snapshot && !early.length) {
+        for (const t of seed ?? []) {
+          if (appsRef.current.has(t.appId)) ws = openInto(ws, t, { placement: t.placement, inactive: ws.instances.length > 0 }, iid(t.appId));
+        }
+      }
+      for (const e of early) ws = openInto(ws, e.request, e.opts, e.instanceId);
+      update(() => ({ ws, mounted: new Set(), sleeping: new Set(), tombstones: snapshot?.tombstones ?? new Map(), meta: new Map() }));
+      setStatus(snapshot ? 'restored' : 'fresh');
+    };
+    void load();
     return () => {
       cancelled = true;
+      saver.current?.dispose();
+      saver.current = null;
     };
-  }, [store, workspaceId, windowId, openInto, update]);
+  }, [source, openInto, update]);
 
   // Memory-only controllers seed once.
-  const seeded = useRef(false);
+  const seeded = useRef<typeof source | null>(null);
   useEffect(() => {
-    if (store || seeded.current) return;
-    seeded.current = true;
+    if (source.store || seeded.current === source) return;
+    seeded.current = source;
     const { newInstanceId: iid, initialTabs: seed } = optsRef.current;
     if (!seed?.length) return;
     updateWs((ws) => {
@@ -677,25 +706,22 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       }
       return next;
     });
-  }, [store, openInto, updateWs]);
+  }, [source, openInto, updateWs]);
 
   useEffect(() => {
-    if (ready && saver) saver.schedule(serializableState(state.ws, apps));
-  }, [apps, ready, saver, state.ws]);
+    if (ready) saver.current?.schedule(serializableState(state.ws, apps));
+  }, [apps, ready, state.ws]);
 
+  const flush = useCallback(() => saver.current?.flush(), []);
   useEffect(() => {
-    if (!saver) return;
-    const flush = () => saver.flush();
+    if (!store) return;
     window.addEventListener('pagehide', flush);
     window.addEventListener('beforeunload', flush);
     return () => {
       window.removeEventListener('pagehide', flush);
       window.removeEventListener('beforeunload', flush);
-      saver.dispose();
     };
-  }, [saver]);
-
-  const flush = useCallback(() => saver?.flush(), [saver]);
+  }, [store, flush]);
 
   // --- assemble ------------------------------------------------------------------
 
@@ -748,7 +774,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   }, [closeNow, pendingClose]);
   const cancelClose = useCallback(() => setPendingClose(null), []);
 
-  return { ready, state, apps, api, commands, pendingClose, confirmClose, cancelClose, ops, tab, holdsVersion };
+  return { ready, restored, state, apps, api, commands, pendingClose, confirmClose, cancelClose, ops, tab, holdsVersion };
 }
 
 // --- contexts ------------------------------------------------------------------

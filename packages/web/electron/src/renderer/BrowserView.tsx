@@ -27,6 +27,7 @@ import {
   createElement,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -35,6 +36,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { usePlatform, useTab, type PlatformChannelBridge } from 'hudsonkit/context';
 import {
@@ -251,8 +253,20 @@ function useBrowserSupport(channels: PlatformChannelBridge | undefined): Browser
 export function BrowserView(props: BrowserViewProps) {
   const support = useBrowserSupport(usePlatform().channels);
   const { className, style } = props;
-  if (support.state === 'ready') return <BrowserViewReady {...props} />;
-  if (support.state === 'checking') return <div className={className} style={{ ...fill, ...style }} />;
+  // TabArea can restore before the guest policy check returns. Transfer focus
+  // only if the placeholder still owns it when React removes that node.
+  const pendingFocus = useRef(false);
+  const checkingRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    return () => {
+      pendingFocus.current = node.ownerDocument.activeElement === node;
+    };
+  }, []);
+  if (support.state === 'ready') return <BrowserViewReady {...props} pendingFocus={pendingFocus} />;
+  if (support.state === 'checking') {
+    const target = props.toolbar === false ? {} : { ref: checkingRef, tabIndex: -1, 'data-hudson-restore-focus': '' };
+    return <div {...target} className={className} style={{ ...fill, ...style }} />;
+  }
   if (support.state === 'web') {
     return (
       <div className={className} style={{ ...fill, ...centered, ...style }}>
@@ -268,8 +282,9 @@ export function BrowserView(props: BrowserViewProps) {
   );
 }
 
-function BrowserViewReady(props: BrowserViewProps) {
+function BrowserViewReady(props: BrowserViewProps & { pendingFocus: RefObject<boolean> }) {
   const {
+    pendingFocus,
     url,
     partition,
     appId,
@@ -299,6 +314,14 @@ function BrowserViewReady(props: BrowserViewProps) {
 
   const viewRef = useRef<WebviewElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  useLayoutEffect(() => {
+    if (!pendingFocus.current) return;
+    pendingFocus.current = false;
+    const input = inputRef.current;
+    if (input && tab.active && tab.visible && input.ownerDocument.activeElement === input.ownerDocument.body) {
+      input.focus({ preventScroll: true });
+    }
+  }, [pendingFocus, tab.active, tab.visible]);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const [guestId, setGuestId] = useState<number | null>(null);
   const [generation, setGeneration] = useState(0);
@@ -794,6 +817,7 @@ function BrowserViewReady(props: BrowserViewProps) {
             </ToolButton>
             <input
               ref={inputRef}
+              data-hudson-restore-focus=""
               aria-label="Address"
               spellCheck={false}
               autoCapitalize="off"
@@ -802,7 +826,10 @@ function BrowserViewReady(props: BrowserViewProps) {
               onFocus={(e) => {
                 setAddress(current);
                 setSelectedSuggestion(-1);
-                requestAnimationFrame(() => e.target.select());
+                const input = e.currentTarget;
+                requestAnimationFrame(() => {
+                  if (input.ownerDocument.activeElement === input) input.select();
+                });
               }}
               onBlur={() => {
                 setAddress(null);
