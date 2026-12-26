@@ -273,3 +273,8 @@ export {
 } from './workspaceShortcuts';
 
 export { PANEL_COMMANDS, WORKSPACE_PANEL_COMMANDS_CHANNEL } from '../workspace/tabs/panels';
+export { WORKSPACE_TAB_WINDOWS_CHANNEL } from '../types/tabWindows';
+export type {
+  TabWindowEvent, TabWindowIdentity, TabWindowMoveResult, TabWindowPoint,
+  TabWindowRequest, TabWindowTarget, TabWindowTransfer,
+} from '../types/tabWindows';

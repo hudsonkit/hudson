@@ -328,6 +328,11 @@ export function removeTab(layout: TabLayoutSnapshot, instanceId: string): TabLay
   return detachTab(layout, instanceId, 'close');
 }
 
+/** Release a tab to another window using movement's source-selection rule. */
+export function detachMovedTab(layout: TabLayoutSnapshot, instanceId: string): TabLayoutSnapshot {
+  return detachTab(layout, instanceId, 'move');
+}
+
 function detachTab(layout: TabLayoutSnapshot, instanceId: string, reason: 'close' | 'move'): TabLayoutSnapshot {
   const next = clone(layout);
   const loc = locateTab(next, instanceId);

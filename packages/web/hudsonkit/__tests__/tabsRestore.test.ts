@@ -324,7 +324,7 @@ describe('createTabSaver', () => {
     expect(save.mock.calls[0]![1]).toEqual(state(2));
   });
 
-  it('flush writes immediately, and dispose flushes then stops', () => {
+  it('flush starts the write immediately and dispose writes the final state in order', async () => {
     const save = vi.fn(async () => {});
     const saver = createTabSaver({ load: async () => null, save }, { workspaceId: 'w', windowId: 'm' });
     saver.schedule(state(1));
@@ -334,6 +334,8 @@ describe('createTabSaver', () => {
     expect(save).toHaveBeenCalledTimes(1);
     saver.schedule(state(2));
     saver.dispose();
+    expect(save).toHaveBeenCalledTimes(1);
+    await expect(saver.flush()).resolves.toBe(true);
     expect(save).toHaveBeenCalledTimes(2);
     saver.schedule(state(3));
     vi.advanceTimersByTime(1000);

@@ -14,6 +14,7 @@ import {
   useState,
   type DragEvent,
   type KeyboardEvent,
+  type PointerEvent,
   type ReactNode,
 } from 'react';
 import { HudMenu, type HudMenuEntry } from '../../components/behaviors/HudMenu';
@@ -155,6 +156,7 @@ export function TabStrip({ group, focused, actions }: TabStripProps) {
 
   return (
     <div
+      data-tab-strip-drop-target={group?.id}
       className="relative flex h-8 shrink-0 items-stretch border-b bg-background/95 select-none"
       style={{ borderColor: 'var(--hud-chrome-border, oklch(var(--border) / 0.8))' }}
       onDragOver={onDragOver}
@@ -185,7 +187,10 @@ export function TabStrip({ group, focused, actions }: TabStripProps) {
             icon={controller.state.meta.get(tab.instanceId)?.icon ?? null}
             activity={ui.activityFor(tab.instanceId)}
             held={controller.tab.holds(tab.instanceId).length > 0}
-            draggable={!!group && !ui.compact}
+            draggable={!!group && !ui.compact && !(controller.windowTransfer && apps.get(tab.appId)?.tab?.transfer)}
+            onPointerDown={(e) => {
+              if (group && controller.windowTransfer && apps.get(tab.appId)?.tab?.transfer) ui.startWindowDrag(e, tab.instanceId, group.id);
+            }}
             onSelect={() => api.focus(tab.instanceId)}
             onClose={() => api.close(tab.instanceId)}
             onKeyDown={(e) => onKeyDown(e, index, tab)}
@@ -241,6 +246,7 @@ function TabButton({
   onSelect,
   onClose,
   onKeyDown,
+  onPointerDown,
   onDragStart,
   onDragEnd,
 }: {
@@ -256,6 +262,7 @@ function TabButton({
   onSelect(): void;
   onClose(): void;
   onKeyDown(e: KeyboardEvent): void;
+  onPointerDown(e: PointerEvent<HTMLDivElement>): void;
   onDragStart(e: DragEvent<HTMLDivElement>, previousFocus?: Element | null): void;
   onDragEnd(e: DragEvent<HTMLDivElement>): void;
 }) {
@@ -287,6 +294,7 @@ function TabButton({
         data-tab-sleeping={sleeping ? '' : undefined}
         tabIndex={selected ? 0 : -1}
         draggable={draggable}
+        onPointerDown={onPointerDown}
         onClick={onSelect}
         onAuxClick={(e) => {
           if (e.button === 1) {

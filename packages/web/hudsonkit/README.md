@@ -159,7 +159,36 @@ A move selects that tab in its destination and keeps the same mounted content.
 If the source loses its active tab, the left neighbor takes over, or the right
 one at the beginning of the strip. Closing still prefers the right neighbor.
 A missing tab, group or anchor leaves the layout alone. Drags stay in the
-originating tab area.
+originating tab area by default.
+
+### Moving tabs between windows
+
+Enable `tabWindows` on one `TabShell` or `TabArea` per desktop window. The
+[Electron host](../electron/README.md#tab-windows) must also enroll the home
+window. Set `tab: { transfer: true }` on each app that can reopen from its
+params. Other apps retain ordinary in-window drag behavior.
+
+Drag a tab onto another window’s strip, pane or dock. Release outside the
+app’s windows to open a new one. Escape cancels. The palette also offers
+**Move Tab to New Window** (`tabs.detach`) and **Dock Tab Back**
+(`tabs.dock-back`). Dock Back tries the original group and falls back to
+the main area when the group has gone away.
+
+The receiving renderer mounts a new component with the same instance ID.
+Keep the session outside that component and reconnect using a stable ID.
+For a draft, register a synchronous callback returning the **complete**
+serializable params needed to reopen the tab. Return the cleanup function
+from the effect so the callback follows the live component.
+
+```tsx
+const { onTransfer } = useTab()
+useEffect(() => onTransfer(() => ({ documentId, draft })), [onTransfer, documentId, draft])
+```
+
+The source releases its tab after the receiver acknowledges the import.
+Moving skips `onClose`, so reserve that handler for terminating sessions.
+A live DOM tree, embedded browser history and JavaScript heap stay in their
+renderer. Persist normal edits separately for reload and crash recovery.
 
 ### Workspace panels
 

@@ -7,6 +7,8 @@ export { createHudsonBridge, HudsonBridgeError } from './bridge';
 export type { HudsonActivityProvider, HudsonBridge, HudsonBridgeOptions, HudsonChannelHandler } from './bridge';
 export { createHudsonWindow, HUDSON_PRELOAD } from './window';
 export type { HudsonWindowOptions } from './window';
+export { installWorkspaceTabWindows } from './tab-windows';
+export type { HudsonWorkspaceTabWindowOptions, HudsonWorkspaceTabWindows } from './tab-windows';
 export {
   allGuests,
   checkGuestAttach,

@@ -2,7 +2,7 @@
 // Tabs, splits and docks (HUD-015). Spec: docs/specs/hud-015-tabs.md
 // ---------------------------------------------------------------------------
 import type { ActivityRef } from './activity';
-import type { AppInstance } from './workspace';
+import type { AppInstance } from './appInstance';
 
 /** A group of tabs. `tabs` holds instance IDs in strip order. */
 export interface TabGroupNode {
@@ -119,6 +119,9 @@ export type TabCycleScope = 'workspace' | 'group';
 
 /** Per-app tab behaviour (HudsonApp.tab). */
 export interface HudsonAppTabConfig {
+  /** Allow moving this tab to another renderer. The app must restore its state
+   * and reattach to any live session using the same instance ID and params. */
+  transfer?: boolean;
   /** Restore this tab on relaunch. Default true. */
   persists?: boolean;
   /** Current params version. Optional; default 1. */

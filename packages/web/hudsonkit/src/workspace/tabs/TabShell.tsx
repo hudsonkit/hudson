@@ -43,6 +43,8 @@ export interface TabShellProps {
   store?: TabStore | null;
   /** One layout per window. Default 'main'. */
   windowId?: string;
+  /** Allow opted-in app tabs to move across native workspace windows. */
+  tabWindows?: boolean;
   /** Tabs to open on first run. Default: one per `defaultActivatedAppIds` (or the first app). */
   initialTabs?: ReadonlyArray<OpenTabRequest & { placement?: OpenTabPlacement }>;
   selectTarget?: TabSelectTarget;
@@ -106,7 +108,8 @@ function TabShellInner({
   workspace,
   apps,
   store,
-  windowId = 'main',
+  windowId,
+  tabWindows,
   initialTabs,
   selectTarget,
   cycleScope,
@@ -161,6 +164,7 @@ function TabShellInner({
     apps,
     store: store === null ? undefined : (store ?? defaultStore),
     storeKey: { workspaceId: workspace.id, windowId },
+    tabWindows,
     initialTabs: seed,
     selectTarget,
     cycleScope,

@@ -12,6 +12,15 @@ import type { TabStore, TabStoreKey, TabWorkspaceState } from '../../types/tabs'
 
 export const TAB_SAVE_DEBOUNCE_MS = 300;
 
+type SyncSave = (key: TabStoreKey, state: TabWorkspaceState) => void;
+const synchronousSaves = new WeakMap<TabStore['save'], SyncSave>();
+
+function synchronousSave(save: SyncSave): TabStore['save'] {
+  const wrapped: TabStore['save'] = async (key, state) => save(key, state);
+  synchronousSaves.set(wrapped, save);
+  return wrapped;
+}
+
 export function tabStorageKey(key: TabStoreKey): string {
   return `hudson.tabs:${key.workspaceId}:${key.windowId}`;
 }
@@ -44,11 +53,11 @@ export function createLocalTabStore(): TabStore {
       }
       return parsed as TabWorkspaceState;
     },
-    async save(key, state) {
+    save: synchronousSave((key, state) => {
       if (!safeLocalStorage.setItem(tabStorageKey(key), JSON.stringify(state))) {
         throw new Error('Could not save tab workspace');
       }
-    },
+    }),
   };
 }
 
@@ -62,9 +71,9 @@ export function createMemoryTabStore(initial?: Record<string, TabWorkspaceState>
       const raw = data.get(tabStorageKey(key));
       return raw ? (JSON.parse(raw) as TabWorkspaceState) : null;
     },
-    async save(key, state) {
+    save: synchronousSave((key, state) => {
       data.set(tabStorageKey(key), JSON.stringify(state));
-    },
+    }),
     snapshot(key) {
       const raw = data.get(tabStorageKey(key));
       return raw ? (JSON.parse(raw) as TabWorkspaceState) : undefined;
@@ -76,7 +85,7 @@ export interface TabSaver {
   /** Queue a save; the latest state wins. */
   schedule(state: TabWorkspaceState): void;
   /** Write any queued state now. */
-  flush(): void;
+  flush(): Promise<boolean>;
   /** Flush, then stop. */
   dispose(): void;
 }
@@ -90,14 +99,42 @@ export function createTabSaver(
   let pending: TabWorkspaceState | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
+  let lastWrite: Promise<boolean> | undefined;
+  let writing = false;
 
   const write = () => {
     if (timer) clearTimeout(timer);
     timer = null;
-    if (!pending) return;
+    if (!pending) return lastWrite ?? Promise.resolve(true);
     const state = pending;
     pending = null;
-    store.save(key, state).catch((error: unknown) => onError?.(error));
+    // Built-in stores write synchronously even during consecutive exit events.
+    const saveSync = synchronousSaves.get(store.save);
+    if (saveSync && !writing) {
+      let saved = true;
+      try {
+        saveSync(key, state);
+      } catch (error) {
+        onError?.(error);
+        saved = false;
+      }
+      lastWrite = Promise.resolve(saved);
+      return lastWrite;
+    }
+    const save = async () => {
+      try {
+        await store.save(key, state);
+        return true;
+      } catch (error) {
+        onError?.(error);
+        return false;
+      }
+    };
+    const write = writing && lastWrite ? lastWrite.then(save) : save();
+    writing = true;
+    lastWrite = write;
+    void write.then(() => { if (lastWrite === write) writing = false; });
+    return write;
   };
 
   return {
@@ -105,11 +142,11 @@ export function createTabSaver(
       if (disposed) return;
       pending = state;
       if (timer) clearTimeout(timer);
-      timer = setTimeout(write, delay);
+      timer = setTimeout(() => { void write(); }, delay);
     },
     flush: write,
     dispose() {
-      write();
+      void write();
       disposed = true;
     },
   };

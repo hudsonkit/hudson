@@ -32,6 +32,7 @@ export interface HudsonActivityProvider {
  * `post` the value is ignored. Throw to refuse.
  */
 export type HudsonChannelHandler = (body: unknown, sender: WebContents) => unknown | Promise<unknown>;
+type ChannelAudience = (sender: WebContents) => boolean;
 
 export interface HudsonBridgeOptions {
   activities?: HudsonActivityProvider;
@@ -55,8 +56,9 @@ export interface HudsonBridge {
   publish(snapshot: ActivitySnapshot): void;
   /** Push a message on an app channel. */
   emit(channel: string, body?: unknown, target?: WebContents): void;
-  /** Serve, or stop serving, a channel after creation. */
-  setChannel(name: string, handler: HudsonChannelHandler | null): void;
+  /** Serve, or stop serving, a channel after creation. If scoped, only
+   * eligible attached top-level pages discover and use it. */
+  setChannel(name: string, handler: HudsonChannelHandler | null, audience?: ChannelAudience): void;
   setActivities(provider: HudsonActivityProvider | null): void;
   /** Remove the IPC handler. */
   dispose(): void;
@@ -85,14 +87,25 @@ export function createHudsonBridge(options: HudsonBridgeOptions = {}): HudsonBri
 
   let activities = options.activities ?? null;
   const channels = new Map(Object.entries(options.channels ?? {}));
+  const audiences = new Map<string, ChannelAudience>();
   const pages = new Set<WebContents>();
   const allow = options.allow ?? ((sender: WebContents) => pages.has(sender));
 
-  const hello = (): HudsonBridgeHello => ({
-    version: HUDSON_BRIDGE_VERSION,
-    capabilities: ['commands', ...(activities ? ['activities'] : []), ...(channels.size ? ['channels'] : [])],
-    channels: [...channels.keys()],
-  });
+  const attachedTopLevel = (event: IpcMainInvokeEvent) =>
+    pages.has(event.sender) && !event.sender.isDestroyed() &&
+    event.senderFrame === event.sender.mainFrame && ['window', 'offscreen'].includes(event.sender.getType());
+
+  const hello = (event: IpcMainInvokeEvent): HudsonBridgeHello => {
+    const available = [...channels.keys()].filter((name) => {
+      const audience = audiences.get(name);
+      return !audience || (attachedTopLevel(event) && audience(event.sender));
+    });
+    return {
+      version: HUDSON_BRIDGE_VERSION,
+      capabilities: ['commands', ...(activities ? ['activities'] : []), ...(available.length ? ['channels'] : [])],
+      channels: available,
+    };
+  };
 
   const handle = async (event: IpcMainInvokeEvent, message: unknown): Promise<unknown> => {
     if (!allow(event.sender)) throw new HudsonBridgeError('not_allowed');
@@ -100,7 +113,7 @@ export function createHudsonBridge(options: HudsonBridgeOptions = {}): HudsonBri
     const m = message as Record<string, unknown>;
     switch (m.op) {
       case 'hello':
-        return hello();
+        return hello(event);
       case 'activities.list': {
         if (!activities) return [];
         const list = await activities.list();
@@ -121,10 +134,10 @@ export function createHudsonBridge(options: HudsonBridgeOptions = {}): HudsonBri
         // The application menu is shared across windows. Only a trusted,
         // attached top-level page may change it, even with a custom allow().
         const menuChannel = m.channel === WORKSPACE_SHORTCUTS_CHANNEL || m.channel === WORKSPACE_PANEL_COMMANDS_CHANNEL;
-        if (menuChannel && (
-          !pages.has(event.sender) || event.sender.isDestroyed() ||
-          event.senderFrame !== event.sender.mainFrame || !['window', 'offscreen'].includes(event.sender.getType())
-        )) throw new HudsonBridgeError('not_allowed');
+        const audience = audiences.get(m.channel);
+        if (((menuChannel || audience) && !attachedTopLevel(event)) || (audience && !audience(event.sender))) {
+          throw new HudsonBridgeError('not_allowed');
+        }
         const handler = channels.get(m.channel);
         if (!handler) throw new HudsonBridgeError('unknown_channel', `No host channel "${m.channel}"`);
         const result = await handler(m.body, event.sender);
@@ -162,9 +175,11 @@ export function createHudsonBridge(options: HudsonBridgeOptions = {}): HudsonBri
     emit(channel, body, target) {
       deliver({ type: 'channel', channel, ...(body === undefined ? {} : { body }) }, target);
     },
-    setChannel(name, handler) {
+    setChannel(name, handler, audience) {
       if (handler) channels.set(name, handler);
       else channels.delete(name);
+      if (handler && audience) audiences.set(name, audience);
+      else audiences.delete(name);
     },
     setActivities(provider) {
       activities = provider;

@@ -478,7 +478,7 @@ v1:
 - Click a tab to focus it. Middle-click or the close button closes it.
 - Drag a tab to an insertion line in its strip or another group's strip.
   A pane center appends. The outer right and bottom targets open docks.
-  Escape cancels the drag. A drag belongs to one tab area and one live tab.
+  Escape cancels the drag. A drag starts with one live tab in a single tab area.
 - A move keeps the same instance and selects it at the destination. The
   optional group index counts from zero after removing the moving tab.
   If the source loses its active tab, select the left neighbour, then the
@@ -501,11 +501,30 @@ v1:
   focuses, Delete closes. Move and split are palette commands, so they work
   without a pointer.
 
+#### Moving across windows
+
+The host opts in to moving tabs between windows of a single workspace.
+A drop over a participating strip resolves to a stable insertion anchor.
+A drop on a pane or dock uses the receiver’s layout. A release outside
+the app opens a new window. Escape, a lost pointer, an unsupported app or a
+rejected destination leaves the original tab in place.
+
+`tabs.detach` opens a window for the active tab. `tabs.dock-back` returns it
+to its home group when available. Track the positions of other tabs still
+away so [return order](../../packages/web/hudsonkit/__tests__/fixtures/tab-windows.json)
+does not scramble the original strip. Close an emptied child window. A native
+close with tabs still open should first return those tabs to the owner.
+Keep the session and tab ID through the move. Assign keyboard focus to the
+destination. The move must skip explicit-close teardown.
+
+A shared native registry can reparent a view. Separate renderers require an
+app that opts in to transfer and can mount from serializable params or a
+session reference. The destination confirms import before the source
+releases its instance. See [Electron tab windows](../../packages/web/electron/README.md#tab-windows).
+
 v2:
 
 - Sleeping tabs (section 8).
-- Native hosts: drag a tab out into its own window (prior art: Talkie's
-  `ConsolePopoutManager.swift`).
 
 ### 11. Look
 

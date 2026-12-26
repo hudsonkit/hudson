@@ -41,6 +41,47 @@ app.whenReady().then(() => {
 If your app has its own preload, call `exposeHudsonBridge()` from `@hudsonkit/electron/preload` in it, and pass it as
 `preload`.
 
+### Tab windows
+
+Install once per bridge, then enroll each independent home window. Use a
+trusted app URL for the home and its children. The URL including the query
+must match. A hash can select the view. The factory returns a fresh window
+synchronously and loads the same workspace with the same preload and guest
+policies. The bridge enrolls each child automatically.
+
+```ts
+import { installWorkspaceTabWindows } from '@hudsonkit/electron/main'
+
+const windows = installWorkspaceTabWindows(bridge, {
+  openWindow({ point }) {
+    return createHudsonWindow({
+      bridge, url,
+      window: point ? { x: Math.round(point.x), y: Math.round(point.y) } : {},
+    })
+  },
+})
+const home = createHudsonWindow({ bridge, url })
+windows.attach(home, url)
+```
+
+Here `url` is the absolute document URL. For multiple workspaces, use the
+factory’s `workspaceId` to select the matching renderer state. The renderer
+must [enable transfers](../hudsonkit/README.md#moving-tabs-between-windows)
+for its tab area and participating apps. Only windows under the same home
+with the same workspace can exchange tabs. The main process resolves the
+desktop point and the receiver computes placement at its own zoom level.
+
+A native close returns the child’s tabs to its home. If the return fails,
+a visible window offers to stay open or close explicitly. A normal quit
+returns tabs before closing the home. Use a stable home store key and keep
+the coordinator until the windows close, then call `windows.dispose()`.
+Detached store keys are per native window. Automatic discovery of orphaned
+child snapshots after a process crash requires a host recovery policy.
+
+Run `bun scripts/smoke-workspace.ts /path/to/Electron.app --tab-windows`
+for the hidden two-window check. It uses Chromium pointer capture, injects
+desktop coordinates for offscreen windows and checks a simulated session relay.
+
 ### TabShell commands
 
 If your renderer uses `TabShell`, install its menu before loading the page.

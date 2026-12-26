@@ -1,7 +1,7 @@
 'use client';
 
 // Internal UI state shared by the pieces of one TabArea. Not exported.
-import { createContext, useContext, type DragEvent } from 'react';
+import { createContext, useContext, type DragEvent, type PointerEvent } from 'react';
 import type { ActivitySnapshot } from '../../types/activity';
 import type { TabDock } from '../../types/tabs';
 import type { TabsController } from './controller';
@@ -22,6 +22,7 @@ export interface TabAreaUi {
   showDropCue(cue: DropCue | null): void;
   leaveDropCue(kind: DropCue['kind'], target: string): void;
   startDrag(event: DragEvent<HTMLElement>, instanceId: string, groupId: string, previousFocus?: Element | null): void;
+  startWindowDrag(event: PointerEvent<HTMLElement>, instanceId: string, groupId: string): void;
   draggedTab(event: DragEvent): Readonly<{ instanceId: string; mime: string }> | null;
   dropTab(event: DragEvent, placement: LayoutPlacement | null, before?: string | null): void;
   endDrag(event: DragEvent<HTMLElement>): void;

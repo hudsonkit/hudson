@@ -1,5 +1,6 @@
 // macOS, from packages/web/electron: bun scripts/smoke-workspace.ts /path/to/Electron.app
 // Drag and reload a TabArea and drive a TabShell with panels through the menu bridge in an offscreen renderer.
+// Add --tab-windows to run the hidden cross-window transfer scenario instead.
 // BrowserView loads a local-only synthetic page. The xterm transport is simulated.
 import type { BunPlugin } from 'bun';
 import assert from 'node:assert/strict';
@@ -7,9 +8,10 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const fixture = `
-import React, { createRef } from 'react';
+import React, { createRef, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { browserTabApp } from './electron-src/renderer/tab-app';
 import { PlatformProvider } from './hudsonkit/context';
@@ -20,8 +22,19 @@ import { useTab } from './hudsonkit/workspace/tabs/controller';
 import { TerminalRelay } from './hudsonkit/components/TerminalRelay';
 import { useTerminalRelay } from './hudsonkit/hooks/useTerminalRelay';
 import { createLocalTabStore, tabStorageKey } from './hudsonkit/workspace/tabs/store';
+import { WORKSPACE_TAB_WINDOWS_CHANNEL } from './hudsonkit/types/tabWindows';
 
 const dragFixture = location.search === '?drag';
+const windowFixture = location.search === '?windows';
+if (windowFixture) {
+  document.body.style.margin = '0';
+  document.getElementById('search').hidden = true;
+  document.getElementById('root').style.cssText = 'width:100vw;height:100vh';
+  window.tabWindowReplies = [];
+  document.addEventListener('gotpointercapture', event => {
+    window.dragCapture = { target: event.target, id: event.pointerId };
+  }, true);
+}
 const storeKey = { workspaceId: dragFixture ? 'drag' : 'workbench', windowId: 'main' };
 const key = tabStorageKey(storeKey);
 window.snapshot = () => JSON.parse(localStorage.getItem(key));
@@ -69,6 +82,23 @@ const app = {
   Provider: ({children}) => <>{children}</>, slots: { Content },
   hooks: { useCommands: () => [], useStatus: () => ({ label: 'READY', color: 'emerald' }) },
 };
+function WindowNote() {
+  const tab = useTab();
+  const [value, setValue] = useState(tab.params.value);
+  useEffect(() => tab.onTransfer(() => ({ ...tab.params, value })), [tab, value]);
+  useEffect(() => tab.onClose(() => localStorage.setItem('fixture-closed-tab', tab.instanceId)), [tab]);
+  return <textarea id={tab.params.label === 'Private' ? 'private-note' : 'notes'}
+    data-hudson-restore-focus="" value={value} onChange={event => setValue(event.target.value)}/>;
+}
+function WindowContent() {
+  const { params } = useTab();
+  return params.label === 'Shell' ? <Shell/> : <WindowNote/>;
+}
+const windowApp = {
+  ...app, tab: { ...app.tab, transfer: true }, slots: { Content: WindowContent },
+};
+const privateApp = { ...windowApp, id: 'private-fixture', name: 'Private' };
+const windowApps = location.hash ? [windowApp] : [windowApp, privateApp];
 const browser = browserTabApp({ onVisit: ({ title }) => window.pageTitle = title });
 let id = 0;
 window.tabs = createRef();
@@ -80,9 +110,35 @@ const initialTabs = [
   { appId: app.id, title: 'Notes', params: { label: 'Notes', value: '' } },
   { appId: app.id, title: 'Shell', params: { label: 'Shell' } },
 ];
+const adapter = createElectronAdapter({ bridge: location.search !== '?page' });
+if (windowFixture && adapter.channels) {
+  const channels = adapter.channels;
+  adapter.channels = {
+    ...channels,
+    channel(name) {
+      const channel = channels.channel(name);
+      if (name !== WORKSPACE_TAB_WINDOWS_CHANNEL) return channel;
+      return {
+        ...channel,
+        async request(body) {
+          const reply = await channel.request(body);
+          tabWindowReplies.push({ op: body.op, reply });
+          return reply;
+        },
+      };
+    },
+  };
+}
 createRoot(document.getElementById('root')).render(
-  <PlatformProvider adapter={createElectronAdapter({ bridge: location.search !== '?page' })}>
-    {commands
+  <PlatformProvider adapter={adapter}>
+    {windowFixture
+      ? <TabShell ref={window.tabs} tabWindows keyBindings
+          initialTabs={[
+            initialTabs[1], initialTabs[2],
+            { appId: privateApp.id, title: 'Private', params: { label: 'Private', value: 'private content' } },
+          ]}
+          workspace={{ id: 'windows', name: 'Windows', apps: windowApps.map(app => ({ app })) }}/>
+      : commands
       ? <TabShell ref={window.tabs} store={persistent ? undefined : null} keyBindings
           initialTabs={[initialTabs[1], initialTabs[0], initialTabs[2]]}
           panels={{
@@ -135,6 +191,7 @@ async function launch() {
     const run = Bun.spawnSync([
       '/usr/bin/open', '-n', '-g', '-j', '-W', bundle, '--args', join(work, 'smoke-workspace.cjs'),
       '--user-data-dir=' + join(work, 'profile'), '--disable-background-networking', '--no-first-run',
+      ...process.argv.slice(3).filter(arg => arg === '--tab-windows'),
     ], { timeout: 45_000 });
     assert.equal(run.exitCode, 0, run.stderr.toString());
     const report = readFileSync(join(work, 'result'), 'utf8');
@@ -171,13 +228,14 @@ async function smoke() {
   app.setAppLogsPath(profile);
   await app.whenReady();
   const bridge = createHudsonBridge();
-  function hiddenWindow() {
+  function hiddenWindow(options: Electron.BrowserWindowConstructorOptions = {}) {
     const win = new BrowserWindow({
       show: false, focusable: false, skipTaskbar: true, width: 1250, height: 850,
       webPreferences: {
         offscreen: true, backgroundThrottling: false, sandbox: true, contextIsolation: true, nodeIntegration: false,
         webviewTag: true, preload: join(work, 'preload-entry.cjs'),
       },
+      ...options,
     });
     win.on('show', () => fail('Window became visible'));
     win.on('focus', () => fail('Window took focus'));
@@ -186,9 +244,19 @@ async function smoke() {
     installGuests(win, bridge);
     return win;
   }
-  const win = hiddenWindow();
+  const tabWindowSmoke = process.argv.includes('--tab-windows');
+  const win = tabWindowSmoke
+    ? hiddenWindow({ x: 24, y: 100, width: 680, height: 480, frame: false })
+    : hiddenWindow();
   const wc = win.webContents;
   wc.session.webRequest.onBeforeRequest((req, cb) => cb({ cancel: !req.url.startsWith('file:') }));
+  if (tabWindowSmoke) {
+    await smokeTabWindows(win, hiddenWindow, bridge, work, (value) => { stage = value; });
+    assert.deepEqual(logs, []);
+    bridge.dispose();
+    finish('PASS Electron ' + process.versions.electron + ' hidden tab windows, captured drag tear-off and round trip, hover cues, rejection and Escape, dock-back and native close, draft reload and terminal reconnect');
+    return;
+  }
   const page = session.fromPartition('persist:hudson-browser');
   page.webRequest.onBeforeRequest((req, cb) => cb({ cancel: !req.url.startsWith('https://example.test/') }));
   page.protocol.handle('https', (req) => {
@@ -865,6 +933,236 @@ async function smoke() {
   browser.dispose();
   bridge.dispose();
   finish('PASS Electron ' + process.versions.electron + ' workspace reload, splits, draft, address, terminal, recovery, command routing, tab search, live themes, shortcut conflicts, sync across windows, persistence/reset, panel resize/toggle/compact behavior, editor/guest focus, and pointer-driven tab reorder/dock/return/cancel');
+}
+
+async function smokeTabWindows(
+  main: Electron.BrowserWindow,
+  hiddenWindow: (options?: Electron.BrowserWindowConstructorOptions) => Electron.BrowserWindow,
+  bridge: import('../src/bridge').HudsonBridge,
+  work: string,
+  stage: (name: string) => void,
+) {
+  const { installWorkspaceTabWindows } = await import('../src/main');
+  const origin = main.getContentBounds();
+  const homeURL = pathToFileURL(join(work, 'index.html'));
+  homeURL.search = 'windows';
+  const childURL = new URL(homeURL);
+  // The detached window has the same trusted page, with one fewer registered app.
+  childURL.hash = 'detached';
+  const children: Electron.BrowserWindow[] = [];
+  const windows = installWorkspaceTabWindows(bridge, {
+    openWindow() {
+      const child = hiddenWindow({
+        x: origin.x + origin.width + 24, y: origin.y, width: 680, height: 480, frame: false,
+      });
+      children.push(child);
+      child.webContents.debugger.attach('1.3');
+      void child.loadURL(childURL.href);
+      return child;
+    },
+  });
+  windows.attach(main, homeURL.href);
+  main.webContents.debugger.attach('1.3');
+  const run = (win: Electron.BrowserWindow, code: string) => win.webContents.executeJavaScript(code);
+  async function waitFor(check: () => boolean | Promise<boolean>, label: string) {
+    for (let i = 0; i < 200; i++) {
+      if (await check()) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw Error('Timed out waiting for ' + label);
+  }
+  const tabIds = 'tabs.current?.tabs.map(tab => tab.instanceId)';
+  const order = (win: Electron.BrowserWindow, ids: string[]) => {
+    const expected = JSON.stringify(ids);
+    return waitFor(() => run(win, `JSON.stringify(${tabIds}) === ${JSON.stringify(expected)}`), 'tab order ' + expected);
+  };
+  const hasTab = (win: Electron.BrowserWindow, id: string) => run(win, `(${tabIds})?.includes(${JSON.stringify(id)})`);
+  async function focus(win: Electron.BrowserWindow, id: string) {
+    const match = `tab.instanceId === ${JSON.stringify(id)}`;
+    await run(win, `tabs.current.focus(${JSON.stringify(id)})`);
+    await waitFor(() => run(win, `tabs.current.tabs.some(tab => ${match} && tab.active)`), 'selected tab ' + id);
+  }
+  const tabSelector = (id: string) => `[role="tab"][data-tab-id="${id}"]`;
+  const insertMarker = '[data-tab-insert-marker]';
+  async function tabPoint(win: Electron.BrowserWindow, id: string) {
+    return await run(win, `(() => {
+      const r = document.querySelector(${JSON.stringify(tabSelector(id))}).getBoundingClientRect();
+      return { x: Math.floor(r.left + r.width / 4), y: Math.floor(r.top + r.height / 2) };
+    })()`) as { x: number; y: number };
+  }
+  const boundsPoint = async (win: Electron.BrowserWindow, id: string) => {
+    const bounds = win.getContentBounds();
+    const local = await tabPoint(win, id);
+    return { x: bounds.x + local.x, y: bounds.y + local.y };
+  };
+  async function drag(
+    source: Electron.BrowserWindow,
+    id: string,
+    screen: { x: number; y: number },
+    { cancel = false, cue }: { cancel?: boolean; cue?: { window: Electron.BrowserWindow; before: string } } = {},
+  ) {
+    const { debugger: cdp } = source.webContents;
+    const start = await tabPoint(source, id);
+    const left = { button: 'left', buttons: 1, clickCount: 1 };
+    await run(source, 'window.dragCapture = undefined; true');
+    await cdp.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...start });
+    await cdp.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', ...start, ...left });
+    for (const offset of [12, 20]) {
+      await cdp.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...start, ...left, x: start.x + offset });
+    }
+    await waitFor(() => run(source, '!!window.dragCapture?.target.hasPointerCapture(dragCapture.id)'), 'Chromium pointer capture');
+    // Deliver screen-space input to the captured target without moving the system cursor.
+    const bounds = source.getContentBounds();
+    const position = {
+      bubbles: true, cancelable: true, pointerType: 'mouse', isPrimary: true,
+      screenX: screen.x, screenY: screen.y, clientX: screen.x - bounds.x, clientY: screen.y - bounds.y,
+    };
+    const input = (type: 'pointermove' | 'pointerup', button: number, buttons: number) => run(source,
+      `dragCapture.target.dispatchEvent(new PointerEvent('${type}', {
+        ...${JSON.stringify(position)}, pointerId: dragCapture.id, button: ${button}, buttons: ${buttons},
+      })); true`);
+    const waitForCueClear = (win: Electron.BrowserWindow) => waitFor(
+      () => run(win, `!document.querySelector(${JSON.stringify(insertMarker)})`), 'remote insertion cue to clear');
+    await input('pointermove', -1, 1);
+    if (cue) {
+      const slot = `${insertMarker} + ${tabSelector(cue.before)}`;
+      await waitFor(() => run(cue.window, `!!document.querySelector(${JSON.stringify(slot)})`),
+                    'remote insertion cue before ' + cue.before);
+    }
+    if (cancel) {
+      for (const type of ['keyDown', 'keyUp']) {
+        await cdp.sendCommand('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      }
+      if (cue) await waitForCueClear(cue.window);
+    }
+    await input('pointerup', 0, 0);
+    await cdp.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...start, ...left, buttons: 0 });
+    if (cue && !cancel) await waitForCueClear(cue.window);
+  }
+  async function note(win: Electron.BrowserWindow, value: string, selector = '#notes') {
+    await waitFor(() => run(win, `document.querySelector(${JSON.stringify(selector)})?.value === ${JSON.stringify(value)}`), value);
+  }
+  async function command(win: Electron.BrowserWindow, id: string) {
+    assert.equal(await run(win, `tabs.current.runCommand(${JSON.stringify(id)})`), true, id);
+  }
+  async function terminal(win: Electron.BrowserWindow, reconnect: boolean) {
+    const type = reconnect ? 'session:reconnect' : 'session:init';
+    await waitFor(() => run(win, `!!window.term && sent.some(frame => frame.type === '${type}')`), type);
+    const requests = await run(win, "sent.filter(frame => frame.type === 'session:init' || frame.type === 'session:reconnect')");
+    assert.equal(requests.filter((frame: {type: string}) => frame.type === type).length, 1);
+    if (reconnect) {
+      const last = requests.at(-1);
+      assert.equal(last.type, 'session:reconnect');
+      assert.equal(last.sessionId, 'window-live');
+      assert.equal(last.reconnectToken, 'window-proof');
+    }
+    await run(win, `sockets.at(-1).receive({
+      type:'session:ready', sessionId:'window-live', reconnectToken:'window-proof', closeToken:'window-close',
+      capabilities: ['session:close'], reconnected:${reconnect},
+    }); true`);
+    await run(win, 'new Promise(resolve => term.write("live terminal", () => resolve(true)))');
+  }
+
+  stage('seed a workspace with a live terminal and an unsaved draft');
+  await main.loadURL(homeURL.href);
+  await waitFor(() => run(main, "tabs.current?.tabs.length === 3 && tabWindowReplies.some(frame => frame.op === 'ready')"),
+                'initial workspace and tab-window bridge');
+  const [notes, shell, privateNote] = await run(main, tabIds) as string[];
+  await focus(main, shell);
+  await terminal(main, false);
+  await focus(main, notes);
+  await note(main, '');
+  await run(main, 'document.getElementById("notes").focus()');
+  const draft = 'unsaved cross-window draft';
+  await main.webContents.debugger.sendCommand('Input.insertText', { text: draft });
+  await note(main, draft);
+
+  stage('cancel captured drag with Escape before detaching');
+  const outside = { x: origin.x + origin.width + 16, y: origin.y + origin.height / 2 };
+  await drag(main, shell, outside, { cancel: true });
+  await order(main, [notes, shell, privateNote]);
+  assert.equal(await run(main, "tabWindowReplies.some(frame => frame.op === 'move')"), false);
+  assert.equal(children.length, 0);
+
+  stage('tear off the terminal by dragging outside the window');
+  await drag(main, shell, outside);
+  await waitFor(() => children.length === 1, 'detached window');
+  const child = children[0];
+  await order(child, [shell]);
+  await order(main, [notes, privateNote]);
+  await terminal(child, true);
+  assert.equal(await run(main, 'sockets[0].readyState'), 3);
+  assert.equal(await run(main, "sent.some(frame => frame.type === 'session:close')"), false);
+
+  const childSlot = await boundsPoint(child, shell);
+  const childCue = { window: child, before: shell };
+  stage('cancel a cross-window hover with Escape and clear the insertion cue');
+  const moves = 'tabWindowReplies.filter(frame => frame.op === "move").length';
+  await waitFor(() => run(main, `${moves} === 1`), 'terminal tear-off reply');
+  const count = await run(main, moves);
+  await drag(main, notes, childSlot, { cancel: true, cue: childCue });
+  assert.equal(await run(main, moves), count);
+  await order(main, [notes, privateNote]);
+  await order(child, [shell]);
+
+  stage('transfer the draft to the leading strip slot in the second window');
+  await drag(main, notes, childSlot, { cue: childCue });
+  await order(child, [notes, shell]);
+  await order(main, [privateNote]);
+  await note(child, draft);
+  await note(main, 'private content', '#private-note');
+
+  stage('reject a transfer to a window missing the app');
+  await drag(main, privateNote, await boundsPoint(child, notes));
+  await waitFor(() => run(main, "tabWindowReplies.some(frame => frame.op === 'move' && frame.reply.status === 'rejected')"),
+                'private tab transfer rejection');
+  await order(main, [privateNote]);
+  await order(child, [notes, shell]);
+  await note(main, 'private content', '#private-note');
+  assert.equal(children.length, 1);
+
+  stage('drag the same draft back to its original window');
+  await drag(child, notes, await boundsPoint(main, privateNote), { cue: { window: main, before: privateNote } });
+  await order(main, [notes, privateNote]);
+  await order(child, [shell]);
+  await note(main, draft);
+
+  stage('return the live terminal on a native close request');
+  child.close();
+  await waitFor(() => child.isDestroyed(), 'detached native window to close');
+  await waitFor(() => hasTab(main, shell), 'returned terminal');
+  await focus(main, shell);
+  await terminal(main, true);
+  assert.equal(await run(main, "sent.some(frame => frame.type === 'session:close')"), false);
+
+  stage('detach and dock back using tab commands');
+  await focus(main, notes);
+  await command(main, 'tabs.detach');
+  await waitFor(() => children.length === 2, 'command-created window');
+  const detached = children[1];
+  await order(detached, [notes]);
+  await note(detached, draft);
+  await waitFor(async () => !(await hasTab(main, notes)), 'notes removed from the source after command detach');
+  await command(detached, 'tabs.dock-back');
+  await waitFor(() => detached.isDestroyed(), 'dock-back to close empty window');
+  await waitFor(() => hasTab(main, notes), 'dock-back to restore draft');
+  await focus(main, notes);
+  await note(main, draft);
+  assert.equal(await run(main, 'localStorage.getItem("fixture-closed-tab")'), null);
+  const returned = await run(main, tabIds) as string[];
+  assert.deepEqual([...returned].sort(), [notes, shell, privateNote].sort());
+  await run(main, 'tabs.current.reopen(); tabs.current.flush(); true');
+  await order(main, returned);
+
+  stage('reload the persisted main window after the round trip');
+  await main.loadURL(homeURL.href);
+  await order(main, returned);
+  await focus(main, notes);
+  await note(main, draft);
+  await focus(main, shell);
+  await terminal(main, true);
+  assert.equal(await run(main, "sent.some(frame => frame.type === 'session:init' || frame.type === 'session:close')"), false);
+  windows.dispose();
 }
 
 if (process.versions.electron) void smoke();

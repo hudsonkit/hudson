@@ -18,6 +18,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { flushSync } from 'react-dom';
 import type { CommandOption } from '../../components/overlays/CommandPalette';
 import type { HudsonApp } from '../../types/app';
 import type {
@@ -36,11 +37,13 @@ import type {
   TabWorkspaceState,
 } from '../../types/tabs';
 import type { AppInstance } from '../../types/workspace';
+import type { TabWindowIdentity, TabWindowTransfer } from '../../types/tabWindows';
 import {
   activateTab,
   addTab,
   allGroups,
   cycleTab,
+  detachMovedTab,
   dockOf,
   equaliseSplit,
   findGroup,
@@ -67,6 +70,7 @@ import {
   type TombstoneReason,
 } from './restore';
 import { assertSupportedTabLayout, createTabSaver, type TabSaver } from './store';
+import { useTabWindowActions, useTabWindowConnection, type PrepareTabWindowDrop, type TabWindowActions, type TabWindowPlacement } from './tabWindows';
 
 // --- ids -------------------------------------------------------------------
 
@@ -110,6 +114,8 @@ export interface TabsHandle extends TabsApi {
 
 export interface TabsControllerOptions {
   apps: readonly HudsonApp[];
+  /** Enable eligible app tabs to move among native windows in this workspace. */
+  tabWindows?: boolean;
   /** Keep the store stable. Changing it or its key loads another workspace. Omit for in-memory tabs. */
   store?: TabStore;
   storeKey?: Partial<TabStoreKey>;
@@ -189,6 +195,9 @@ export interface TabsController {
   apps: ReadonlyMap<string, HudsonApp>;
   api: TabsHandle;
   commands: CommandOption[];
+  windowTransfer: TabWindowActions | null;
+  outgoingTabs: ReadonlySet<string>;
+  windowFocus: { id: string; received: boolean } | null;
   panels: PanelState;
   pendingClose: string | null;
   confirmClose(): void;
@@ -218,6 +227,7 @@ export interface TabsController {
     /** Keep the tab mounted while hidden (HUD-016 §4). */
     holdAwake(instanceId: string, reason: string): () => void;
     onSleep(instanceId: string, handler: () => void): () => void;
+    onTransfer(instanceId: string, snapshot: () => unknown): () => void;
     /** The tab's holdAwake reasons. */
     awakeHolds(instanceId: string): string[];
   };
@@ -264,6 +274,133 @@ function initialControllerState(newId: NewId): ControllerState {
 
 const DEFAULT_META: TabMeta = { icon: null, status: null, badge: null };
 const PANEL_PREFS_KEY = 'hudson.panels.v1';
+const TAB_RETURN_KEY = 'hudson.tabReturns.v1';
+const TAB_HOME_ORDER_KEY = 'hudson.tabHomeOrder.v1';
+const NO_OUTGOING_TABS: ReadonlySet<string> = new Set();
+
+type DockBack = NonNullable<TabWindowTransfer['dockBack']>;
+
+function tabReturnHints(ws: TabWorkspaceState): Record<string, DockBack> {
+  const value = ws.hostState?.[TAB_RETURN_KEY];
+  return value && typeof value === 'object' ? value as Record<string, DockBack> : {};
+}
+
+function withReturnHints(ws: TabWorkspaceState, hints: Record<string, DockBack>): TabWorkspaceState {
+  const hostState = { ...ws.hostState };
+  if (Object.keys(hints).length > 0) hostState[TAB_RETURN_KEY] = hints;
+  else delete hostState[TAB_RETURN_KEY];
+  return { ...ws, hostState };
+}
+
+type HomeStripOrder = { windowId: string; order: string[]; away: string[] };
+type HomeOrders = Record<string, HomeStripOrder>;
+
+function homeOrders(ws: TabWorkspaceState, windowId: string): HomeOrders {
+  // The home store survives a restart. Old native windows and their
+  // outstanding departures belong to the previous host lifetime.
+  const value = ws.hostState?.[TAB_HOME_ORDER_KEY];
+  if (!value || typeof value !== 'object') return {};
+  const ids = (list: unknown) => Array.isArray(list) && list.every(id => typeof id === 'string');
+  return Object.fromEntries(Object.entries(value as HomeOrders).filter(([, entry]) =>
+    entry?.windowId === windowId && ids(entry.order) && ids(entry.away)));
+}
+
+function withHomeOrders(ws: TabWorkspaceState, orders: HomeOrders): TabWorkspaceState {
+  const hostState = { ...ws.hostState };
+  if (Object.keys(orders).length > 0) hostState[TAB_HOME_ORDER_KEY] = orders;
+  else delete hostState[TAB_HOME_ORDER_KEY];
+  return { ...ws, hostState };
+}
+
+function homeStripKey(groupId: string, dock?: TabDock): string {
+  return dock ? `dock:${dock}` : `group:${groupId}`;
+}
+
+function reconcileHomeOrder(previous: HomeStripOrder | undefined, live: readonly string[]): string[] {
+  if (!previous) return [...live];
+  const present = new Set(live);
+  const away = new Set(previous.away);
+  const before = new Map<string, string[]>();
+  let waiting: string[] = [];
+  // Keep a run of away tabs anchored to the next live peer, and follow
+  // the live ordering of those peers if the user has rearranged the strip.
+  for (const id of previous.order) {
+    if (present.has(id)) {
+      if (waiting.length > 0) before.set(id, waiting);
+      waiting = [];
+    } else if (away.has(id)) {
+      waiting.push(id);
+    }
+  }
+  return [...live.flatMap(id => [...(before.get(id) ?? []), id]), ...waiting];
+}
+
+function recordHomeDepartures(ws: TabWorkspaceState, ids: ReadonlySet<string>, windowId: string): TabWorkspaceState {
+  const orders = { ...homeOrders(ws, windowId) };
+  for (const group of allGroups(ws.layout)) {
+    const departing = group.tabs.filter(id => ids.has(id));
+    if (!departing.length) continue;
+    const key = homeStripKey(group.id, dockOf(ws.layout, group.id));
+    const previous = orders[key];
+    orders[key] = {
+      windowId,
+      order: reconcileHomeOrder(previous, group.tabs),
+      away: [...new Set([...(previous?.away ?? []), ...departing])],
+    };
+  }
+  return withHomeOrders(ws, orders);
+}
+
+function recordHomeReturns(ws: TabWorkspaceState, ids: ReadonlySet<string>, windowId: string): TabWorkspaceState {
+  const orders = homeOrders(ws, windowId);
+  if (!Object.keys(orders).length) return ws;
+  const remaining: HomeOrders = {};
+  for (const [key, order] of Object.entries(orders)) {
+    const away = order.away.filter(id => !ids.has(id));
+    if (away.length > 0) remaining[key] = { ...order, away };
+  }
+  return withHomeOrders(ws, remaining);
+}
+
+function dropTransferredTabs(ws: TabWorkspaceState, ids: ReadonlySet<string>): TabWorkspaceState {
+  let layout = ws.layout;
+  const hints = { ...tabReturnHints(ws) };
+  for (const id of ids) {
+    if (locateTab(layout, id)) layout = detachMovedTab(layout, id);
+    delete hints[id];
+  }
+  return withReturnHints({ ...ws, layout, instances: ws.instances.filter(tab => !ids.has(tab.instanceId)) }, hints);
+}
+
+function transferPlacement(layout: TabLayoutSnapshot, drop: TabWindowPlacement, visible: boolean): LayoutPlacement | null {
+  const { placement, before } = drop;
+  if (placement.kind === 'dock') return placement;
+  const group = findGroup(layout, placement.group);
+  if (!group || (visible && !visibleGroups(layout).some(candidate => candidate.id === placement.group))) return null;
+  if (placement.kind === 'split') return dockOf(layout, placement.group) ? null : placement;
+  if (before === undefined) return placement;
+  const index = before === null ? group.tabs.length : group.tabs.indexOf(before);
+  return index === -1 ? null : { ...placement, index };
+}
+
+function homePlacement(layout: TabLayoutSnapshot, home: DockBack | undefined, orders: HomeOrders, id: string): TabWindowPlacement {
+  const group = home && (findGroup(layout, home.groupId) ?? (home.dock && layout.docks[home.dock]?.group));
+  const previous = home && orders[homeStripKey(home.groupId, home.dock)];
+  if (previous?.away.includes(id) && (group || !home?.dock)) {
+    const target = group ?? findGroup(layout, lastMainFocus(layout) ?? layout.focusedGroup);
+    if (target) {
+      const order = reconcileHomeOrder(previous, target.tabs);
+      const before = order.slice(order.indexOf(id) + 1).find(peer => target.tabs.includes(peer)) ?? null;
+      return { placement: { kind: 'group', group: target.id }, before };
+    }
+  }
+  if (home && group) {
+    const before = home.before === null || group.tabs.includes(home.before) ? home.before : undefined;
+    return { placement: { kind: 'group', group: group.id, index: home.index }, before };
+  }
+  if (home?.dock) return { placement: { kind: 'dock', dock: home.dock } };
+  return { placement: { kind: 'group', group: lastMainFocus(layout) ?? layout.focusedGroup } };
+}
 
 /** Add a counted, labelled hold; the returned function releases it once. */
 function addHold(holds: Map<string, Map<symbol, string>>, id: string, label: string, changed: () => void): () => void {
@@ -279,6 +416,20 @@ function addHold(holds: Map<string, Map<symbol, string>>, id: string, label: str
       changed();
     }
   };
+}
+
+function adoptHold(holds: Map<string, Map<symbol, string>>, inherited: Map<string, Set<symbol>>, id: string, label: string, changed: () => void) {
+  const tokens = inherited.get(id);
+  const map = holds.get(id);
+  if (tokens && map) {
+    for (const [token, stored] of map) {
+      if (stored !== label || !tokens.delete(token)) continue;
+      map.delete(token);
+      if (tokens.size === 0) inherited.delete(id);
+      break;
+    }
+  }
+  return addHold(holds, id, label, changed);
 }
 
 function addHandler(handlers: Map<string, Set<() => void>>, id: string, handler: () => void): () => void {
@@ -306,7 +457,8 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     panelsDisabled,
   } = options;
   const workspaceId = options.storeKey?.workspaceId ?? 'default';
-  const windowId = options.storeKey?.windowId ?? 'main';
+  const windows = useTabWindowConnection(options.tabWindows ?? false, workspaceId);
+  const windowId = windows.identity?.detached ? windows.identity.windowId : options.storeKey?.windowId ?? 'main';
   const newGroupId = options.newGroupId ?? defaultNewGroupId;
   const newInstanceId = options.newInstanceId ?? ((appId: string) => `${appId}-${shortId()}`);
 
@@ -314,16 +466,17 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   const [state, setState] = useState<ControllerState>(() => initialControllerState(newGroupId));
   // A -> B -> A starts a new load even if B never finished. Reset before
   // rendering children so they never see another workspace's tabs or dialog.
-  const [source, setSource] = useState(() => ({ store, workspaceId, windowId }));
+  const [source, setSource] = useState(() => ({ store, workspaceId, windowId, waiting: windows.waiting, detached: !!windows.identity?.detached }));
   const [status, setStatus] = useState<'loading' | 'fresh' | 'restored'>(store ? 'loading' : 'fresh');
   const [pendingClose, setPendingClose] = useState<string | null>(null);
-  if (source.store !== store || source.workspaceId !== workspaceId || source.windowId !== windowId) {
-    setSource({ store, workspaceId, windowId });
+  if (source.store !== store || source.workspaceId !== workspaceId || source.windowId !== windowId ||
+      source.waiting !== windows.waiting || source.detached !== !!windows.identity?.detached) {
+    setSource({ store, workspaceId, windowId, waiting: windows.waiting, detached: !!windows.identity?.detached });
     setState(initialControllerState(newGroupId));
     setStatus(store ? 'loading' : 'fresh');
     setPendingClose(null);
   }
-  const ready = status !== 'loading';
+  const ready = status !== 'loading' && !windows.waiting;
   const restored = status === 'restored';
 
   // Queue opens until this load completes. Keep them through StrictMode
@@ -349,6 +502,16 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   const closeHandlersRef = useRef(new Map<string, Set<() => void>>());
   const awakeHoldsRef = useRef(new Map<string, Map<symbol, string>>());
   const sleepHandlersRef = useRef(new Map<string, Set<() => void>>());
+  const transferHandlersRef = useRef(new Map<string, () => unknown>());
+  const inheritedHolds = useRef(new Map<string, Set<symbol>>());
+  const outgoingTabs = useRef(new Map<object, Set<string>>());
+  const [outgoingView, setOutgoingView] = useState<{ scope: object; ids: Set<string> } | null>(null);
+  const setOutgoing = useCallback((scope: object, ids: Set<string> | null) => {
+    setOutgoingView(previous => ids ? { scope, ids } : previous?.scope === scope ? null : previous);
+  }, []);
+  const incomingLayoutLock = useRef<object | null>(null);
+  const saver = useRef<TabSaver | null>(null);
+  const [windowFocus, setWindowFocus] = useState<{ scope: object; id: string; received: boolean } | null>(null);
   const [holdsVersion, setHoldsVersion] = useState(0);
   useIsomorphicLayoutEffect(() => {
     if (sourceRef.current === source) return;
@@ -360,6 +523,8 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     awakeHoldsRef.current.clear();
     closeHandlersRef.current.clear();
     sleepHandlersRef.current.clear();
+    transferHandlersRef.current.clear();
+    inheritedHolds.current.clear();
   }, [source]);
 
   /** Apply a change to the controller state; keeps the mounted set current. */
@@ -367,6 +532,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     setState((prev) => {
       const next = fn(prev);
       if (next === prev) return prev;
+      if (incomingLayoutLock.current === sourceRef.current && next.ws.layout !== prev.ws.layout) return prev;
       const withM = withMounted(next);
       stateRef.current = withM;
       return withM;
@@ -456,6 +622,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
 
   const closeNow = useCallback(
     (instanceId: string) => {
+      if (outgoingTabs.current.get(sourceRef.current)?.has(instanceId) || incomingLayoutLock.current === sourceRef.current) return;
       const current = stateRef.current;
       const instance = current.ws.instances.find((i) => i.instanceId === instanceId);
       const loc = locateTab(current.ws.layout, instanceId);
@@ -472,6 +639,8 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
         }
       });
       sleepHandlersRef.current.delete(instanceId);
+      transferHandlersRef.current.delete(instanceId);
+      inheritedHolds.current.delete(instanceId);
       const releasedWork = holdsRef.current.delete(instanceId);
       const releasedAwake = awakeHoldsRef.current.delete(instanceId);
       if (releasedWork || releasedAwake) setHoldsVersion((v) => v + 1);
@@ -485,6 +654,11 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
           layout: removeTab(s.ws.layout, instanceId),
           recentlyClosed: persists ? [closed, ...s.ws.recentlyClosed].slice(0, RECENTLY_CLOSED_LIMIT) : s.ws.recentlyClosed,
         };
+        const hints = { ...tabReturnHints(ws) };
+        if (Object.prototype.hasOwnProperty.call(hints, instanceId)) {
+          delete hints[instanceId];
+          return withoutTab({ ...s, ws: withReturnHints(ws, hints) }, instanceId);
+        }
         return withoutTab({ ...s, ws }, instanceId);
       });
     },
@@ -493,6 +667,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
 
   const close = useCallback(
     (instanceId: string) => {
+      if (outgoingTabs.current.get(sourceRef.current)?.has(instanceId) || incomingLayoutLock.current === sourceRef.current) return;
       if ((holdsRef.current.get(instanceId)?.size ?? 0) > 0) setPendingClose(instanceId);
       else closeNow(instanceId);
     },
@@ -518,6 +693,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   const moveToLayout = useCallback(
     (instanceId: string, placement: LayoutPlacement, origin?: TabMoveOrigin) =>
       updateWs((ws) => {
+        if (outgoingTabs.current.get(sourceRef.current)?.has(instanceId)) return ws;
         if (origin && (optsRef.current.pendingClose || sourceRef.current !== origin.scope)) return ws;
         const loc = locateTab(ws.layout, instanceId);
         if (!loc || (origin && loc.group.id !== origin.group)) return ws;
@@ -544,6 +720,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   const move = useCallback(
     (instanceId: string, to: OpenTabPlacement) =>
       updateWs((ws) => {
+        if (outgoingTabs.current.get(sourceRef.current)?.has(instanceId)) return ws;
         const source = locateTab(ws.layout, instanceId);
         if (!source) return ws;
         const beside = typeof to === 'object' && 'beside' in to;
@@ -615,6 +792,203 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     return findGroup(layout, layout.focusedGroup)?.active ?? null;
   }, []);
 
+  const canTransfer = useCallback((id: string) => {
+    const current = stateRef.current;
+    const instance = current.ws.instances.find(tab => tab.instanceId === id);
+    return !!instance && !!appsRef.current.get(instance.appId)?.tab?.transfer &&
+      !current.tombstones.has(id) && !optsRef.current.pendingClose && !optsRef.current.panelsDisabled &&
+      (!sourceRef.current.store || !!saver.current);
+  }, []);
+
+  const snapshotWindowTabs = useCallback((ids: string[] | undefined, identity: TabWindowIdentity) => {
+    const { ws } = stateRef.current;
+    if (optsRef.current.pendingClose || optsRef.current.panelsDisabled) return null;
+    const result: TabWindowTransfer[] = [];
+    for (const id of ids ?? allGroups(ws.layout).flatMap(group => group.tabs)) {
+      const instance = ws.instances.find(tab => tab.instanceId === id);
+      const loc = locateTab(ws.layout, id);
+      if (!instance || !loc || !canTransfer(id)) return null;
+      const capture = transferHandlersRef.current.get(id);
+      try {
+        const params = capture ? capture() : instance.params;
+        const dockBack = identity.detached ? tabReturnHints(ws)[id] : {
+          windowId: identity.windowId,
+          groupId: loc.group.id,
+          before: loc.group.tabs[loc.index + 1] ?? null,
+          index: loc.index,
+          dock: loc.dock,
+        };
+        result.push(structuredClone({
+          instance: { ...instance, params },
+          holds: [...(holdsRef.current.get(id)?.values() ?? [])],
+          awakeHolds: [...(awakeHoldsRef.current.get(id)?.values() ?? [])],
+          dockBack,
+        }));
+      } catch {
+        // A snapshot can refuse the move or contain an unavailable live value.
+        return null;
+      }
+    }
+    return result;
+  }, [canTransfer]);
+
+  const captureRelease = useCallback((identity: TabWindowIdentity) => {
+    const origin = sourceRef.current;
+    const originalSaver = saver.current;
+    const key = { workspaceId: origin.workspaceId, windowId: origin.windowId };
+    return async (tabs: TabWindowTransfer[]) => {
+      const ids = new Set(tabs.map(tab => tab.instance.instanceId));
+      const release = (ws: TabWorkspaceState) => dropTransferredTabs(origin.detached ? ws : recordHomeDepartures(ws, ids, identity.windowId), ids);
+      const current = sourceRef.current;
+      const sameWindow = current.store === origin.store && current.workspaceId === key.workspaceId && current.windowId === key.windowId;
+      if (!sameWindow || (origin.store && !saver.current)) {
+        // The move reserved these IDs in the origin workspace. Its saver may
+        // already have disposed because the user opened a different workspace.
+        if (origin.store) {
+          await originalSaver?.flush();
+          const persisted = await origin.store.load(key);
+          if (persisted) await origin.store.save(key, release(persisted));
+        }
+        return false;
+      }
+      for (const id of ids) {
+        closeHandlersRef.current.delete(id);
+        sleepHandlersRef.current.delete(id);
+        transferHandlersRef.current.delete(id);
+        holdsRef.current.delete(id);
+        awakeHoldsRef.current.delete(id);
+        inheritedHolds.current.delete(id);
+      }
+      flushSync(() => {
+        update(state => {
+          let next = state;
+          for (const id of ids) next = withoutTab(next, id);
+          return { ...next, ws: release(next.ws) };
+        });
+        setHoldsVersion(version => version + 1);
+      });
+      const layout = stateRef.current.ws.layout;
+      const id = findGroup(layout, layout.focusedGroup)?.active;
+      if (id) setWindowFocus({ scope: current, id, received: false });
+      await saver.current?.flush();
+      return stateRef.current.ws.instances.length === 0;
+    };
+  }, [update]);
+
+  const prepareWindowDrop = useCallback<PrepareTabWindowDrop>((event, identity, hitTest) => {
+    const scope = sourceRef.current;
+    if (scope.store && !saver.current) return null;
+    const pointDrop = event.point ? hitTest?.(event.point) : undefined;
+    if (event.point && !pointDrop) return null;
+    const incoming = new Set(event.tabs.map(tab => tab.instance.instanceId));
+    const plan = (ws: TabWorkspaceState) => {
+      let layout = ws.layout;
+      const orders = homeOrders(ws, identity.windowId);
+      const ids = new Set(ws.instances.map(tab => tab.instanceId));
+      if (!event.tabs.length || (pointDrop && event.tabs.length !== 1)) return null;
+      for (const { instance, dockBack } of event.tabs) {
+        if (ids.has(instance.instanceId) || !appsRef.current.get(instance.appId)?.tab?.transfer) return null;
+        ids.add(instance.instanceId);
+        const home = event.home && dockBack?.windowId === identity.windowId ? dockBack : undefined;
+        const placement = transferPlacement(layout, pointDrop ?? homePlacement(layout, home, orders, instance.instanceId), !!pointDrop);
+        if (!placement) return null;
+        layout = addTab(layout, instance.instanceId, placement, optsRef.current.newGroupId);
+      }
+      return layout;
+    };
+    // Validate without mounting anything. Recheck the exact group and anchor when the host applies.
+    if (optsRef.current.pendingClose || optsRef.current.panelsDisabled || !plan(stateRef.current.ws)) return null;
+    return () => {
+      if (sourceRef.current !== scope || optsRef.current.pendingClose || optsRef.current.panelsDisabled) return null;
+      const before = stateRef.current.ws;
+      const layout = plan(before);
+      if (!layout) return null;
+      incomingLayoutLock.current = scope;
+      const targetSaver = saver.current;
+      let imported = false;
+      const commit = async () => {
+        if (sourceRef.current !== scope || incomingLayoutLock.current !== scope) return false;
+        const inherit = (id: string, labels: string[], to: Map<string, Map<symbol, string>>) => {
+          if (!labels.length) return;
+          const tokens = inheritedHolds.current.get(id) ?? new Set<symbol>();
+          const added = new Map(labels.map(label => {
+            const token = Symbol(label);
+            tokens.add(token);
+            return [token, label];
+          }));
+          to.set(id, added);
+          inheritedHolds.current.set(id, tokens);
+        };
+        for (const { instance, holds, awakeHolds } of event.tabs) {
+          inherit(instance.instanceId, holds, holdsRef.current);
+          inherit(instance.instanceId, awakeHolds, awakeHoldsRef.current);
+        }
+        incomingLayoutLock.current = null;
+        flushSync(() => {
+          updateWs(ws => {
+            const hints = { ...tabReturnHints(ws) };
+            for (const { instance, dockBack } of event.tabs) {
+              if (identity.detached && dockBack) hints[instance.instanceId] = dockBack;
+            }
+            const received = withReturnHints({ ...ws, layout, instances: [...ws.instances, ...event.tabs.map(tab => tab.instance)] }, hints);
+            return event.home ? recordHomeReturns(received, incoming, identity.windowId) : received;
+          });
+          setHoldsVersion(version => version + 1);
+        });
+        imported = true;
+        incomingLayoutLock.current = scope;
+        return await targetSaver?.flush() ?? true;
+      };
+      return {
+        commit,
+        settle(committed, disconnected) {
+          const locked = incomingLayoutLock.current === scope;
+          if (locked) incomingLayoutLock.current = null;
+          if (committed) {
+            const id = event.tabs.at(-1)?.instance.instanceId;
+            if (imported && id && !disconnected && sourceRef.current === scope) setWindowFocus({ scope, id, received: true });
+            return;
+          }
+          if (!imported) return;
+          const rollback = (ws: TabWorkspaceState) => {
+            const restored = { ...dropTransferredTabs(ws, incoming), layout: before.layout };
+            return event.home ? withHomeOrders(restored, homeOrders(before, identity.windowId)) : restored;
+          };
+          if (disconnected || sourceRef.current !== scope || (scope.store && !saver.current)) {
+            if (scope.store) {
+              const key = { workspaceId: scope.workspaceId, windowId: scope.windowId };
+              const store = scope.store;
+              void targetSaver?.flush().then(async () => {
+                const persisted = await store.load(key);
+                if (persisted) await store.save(key, rollback(persisted));
+              }).catch(() => {});
+            }
+            return;
+          }
+          for (const id of incoming) {
+            inheritedHolds.current.delete(id);
+            holdsRef.current.delete(id);
+            awakeHoldsRef.current.delete(id);
+          }
+          flushSync(() => {
+            update(state => {
+              let next = state;
+              for (const id of incoming) next = withoutTab(next, id);
+              return { ...next, ws: rollback(next.ws) };
+            });
+            setHoldsVersion(version => version + 1);
+          });
+          void targetSaver?.flush();
+        },
+      };
+    };
+  }, [update, updateWs]);
+
+  const windowTransfer = useTabWindowActions(windows, {
+    ready, scope: source, outgoing: outgoingTabs, setOutgoing, canMove: canTransfer,
+    snapshot: snapshotWindowTabs, captureRelease, prepare: prepareWindowDrop,
+  });
+
   const runCommand = useCallback(
     (command: string, args?: unknown): boolean => {
       const layout = stateRef.current.ws.layout;
@@ -630,6 +1004,13 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
         return true;
       }
       switch (command) {
+        case 'tabs.detach':
+        case 'tabs.dock-back': {
+          const returning = command === 'tabs.dock-back';
+          if (!current || !windowTransfer?.canMove(current) || (returning && !windowTransfer.identity.detached)) return false;
+          void windowTransfer.move(current, { kind: returning ? 'home' : 'new' });
+          return true;
+        }
         case 'settings.open':
           if (!optsRef.current.onOpenSettings) return false;
           optsRef.current.onOpenSettings();
@@ -696,7 +1077,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
         }
       }
     },
-    [close, focus, focusedTabId, move, open, reopen, updatePanels, updateWs],
+    [close, focus, focusedTabId, move, open, reopen, updatePanels, updateWs, windowTransfer],
   );
 
   const commands = useMemo<CommandOption[]>(() => {
@@ -704,12 +1085,16 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     const current = findGroup(layout, layout.focusedGroup)?.active;
     const source = current ? locateTab(layout, current) : undefined;
     const hasTab = !!source;
+    const instance = state.ws.instances.find(tab => tab.instanceId === current);
+    const transferable = !!windowTransfer && !!instance && !state.tombstones.has(instance.instanceId) && !!apps.get(instance.appId)?.tab?.transfer;
     const entries: Array<[id: string, label: string, enabled: boolean]> = [
       ['tabs.switch', 'Switch Tab…', !!onSwitch && tabs.length > 0],
       ['tabs.close', 'Close Tab', hasTab],
       ['tabs.reopen', 'Reopen Closed Tab', state.ws.recentlyClosed.length > 0],
       ['tabs.next', 'Next Tab', tabs.length > 1],
       ['tabs.previous', 'Previous Tab', tabs.length > 1],
+      ['tabs.detach', 'Move Tab to New Window', transferable],
+      ['tabs.dock-back', 'Dock Tab Back', transferable && !!windowTransfer?.identity.detached],
       ...TAB_MOVE_COMMANDS.map<[string, string, boolean]>(command => [command.id, command.label, !!commandMovePlacement(command, source, layout)]),
       ['tabs.split-right', 'Move Tab to Split Right', hasTab],
       ['tabs.split-below', 'Move Tab to Split Below', hasTab],
@@ -720,7 +1105,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       .filter(([, , enabled]) => enabled)
       .map(([id, label]): CommandOption => ({ id, label, action: () => runCommand(id) }));
     return list;
-  }, [onSwitch, runCommand, state.ws.layout, state.ws.recentlyClosed.length, tabs.length]);
+  }, [apps, onSwitch, runCommand, state.tombstones, state.ws.instances, state.ws.layout, state.ws.recentlyClosed.length, tabs.length, windowTransfer]);
 
   // --- per-tab operations ------------------------------------------------------------
 
@@ -753,11 +1138,17 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
           meta.set(id, next);
           return { ...s, meta };
         }),
-      holdWork: (id, label) => addHold(holdsRef.current, id, label, () => setHoldsVersion((v) => v + 1)),
+      holdWork: (id, label) => adoptHold(holdsRef.current, inheritedHolds.current, id, label, () => setHoldsVersion((v) => v + 1)),
       onClose: (id, handler) => addHandler(closeHandlersRef.current, id, handler),
       holds: (id) => [...(holdsRef.current.get(id)?.values() ?? [])],
-      holdAwake: (id, reason) => addHold(awakeHoldsRef.current, id, reason, () => setHoldsVersion((v) => v + 1)),
+      holdAwake: (id, reason) => adoptHold(awakeHoldsRef.current, inheritedHolds.current, id, reason, () => setHoldsVersion((v) => v + 1)),
       onSleep: (id, handler) => addHandler(sleepHandlersRef.current, id, handler),
+      onTransfer: (id, snapshot) => {
+        transferHandlersRef.current.set(id, snapshot);
+        return () => {
+          if (transferHandlersRef.current.get(id) === snapshot) transferHandlersRef.current.delete(id);
+        };
+      },
       awakeHolds: (id) => [...(awakeHoldsRef.current.get(id)?.values() ?? [])],
     }),
     [update, updateWs],
@@ -774,10 +1165,9 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
 
   // --- persistence ---------------------------------------------------------------
 
-  const saver = useRef<TabSaver | null>(null);
   useEffect(() => {
     const { store, workspaceId, windowId } = source;
-    if (!store) return;
+    if (!store || source.waiting) return;
     const key = { workspaceId, windowId };
     let cancelled = false;
     const load = async () => {
@@ -803,7 +1193,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
       const early = earlyOpensRef.current ?? [];
       earlyOpensRef.current = null;
       let ws = snapshot?.state ?? emptyTabState(gid);
-      if (saver.current && !snapshot && !early.length) {
+      if (saver.current && !snapshot && !early.length && !source.detached) {
         for (const t of seed ?? []) {
           if (appsRef.current.has(t.appId)) ws = openInto(ws, t, { placement: t.placement, inactive: ws.instances.length > 0 }, iid(t.appId));
         }
@@ -823,7 +1213,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   // Memory-only controllers seed once.
   const seeded = useRef<typeof source | null>(null);
   useEffect(() => {
-    if (source.store || seeded.current === source) return;
+    if (source.store || source.waiting || source.detached || seeded.current === source) return;
     seeded.current = source;
     const { newInstanceId: iid, initialTabs: seed } = optsRef.current;
     if (!seed?.length) return;
@@ -840,7 +1230,7 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
     if (ready) saver.current?.schedule(serializableState(state.ws, apps));
   }, [apps, ready, state.ws]);
 
-  const flush = useCallback(() => saver.current?.flush(), []);
+  const flush = useCallback(() => { void saver.current?.flush(); }, []);
   useEffect(() => {
     if (!store) return;
     window.addEventListener('pagehide', flush);
@@ -905,7 +1295,9 @@ export function useTabsController(options: TabsControllerOptions): TabsControlle
   const cancelClose = useCallback(() => setPendingClose(null), []);
 
   return {
-    ready, dragScope: source, restored, state, apps, api, commands, panels,
+    ready, dragScope: source, restored, state, apps, api, commands, panels, windowTransfer,
+    outgoingTabs: outgoingView?.scope === source ? outgoingView.ids : NO_OUTGOING_TABS,
+    windowFocus: windowFocus?.scope === source ? windowFocus : null,
     pendingClose, confirmClose, cancelClose, ops, tab, holdsVersion,
   };
 }
@@ -971,6 +1363,8 @@ export interface TabHandle {
    * scrollTop return 0: record those while the tab is visible.
    */
   onSleep(handler: () => void): () => void;
+  /** Provide the latest params for a cross-window move. Throw to refuse the move. */
+  onTransfer(snapshot: () => unknown): () => void;
 }
 
 interface TabInstanceValue {
@@ -1019,6 +1413,7 @@ export function useTab(): TabHandle {
         onClose: () => noop,
         holdAwake: () => noop,
         onSleep: () => noop,
+        onTransfer: () => noop,
       } satisfies Omit<TabHandle, 'instanceId' | 'visible' | 'active' | 'state' | 'params'>;
     }
     return {
@@ -1032,6 +1427,7 @@ export function useTab(): TabHandle {
       onClose: (handler: () => void) => tab.onClose(instanceId, handler),
       holdAwake: (reason: string) => tab.holdAwake(instanceId, reason),
       onSleep: (handler: () => void) => tab.onSleep(instanceId, handler),
+      onTransfer: (snapshot: () => unknown) => tab.onTransfer(instanceId, snapshot),
     } satisfies Omit<TabHandle, 'instanceId' | 'visible' | 'active' | 'state' | 'params'>;
   }, [closeNow, inTab, instanceId, tab]);
 

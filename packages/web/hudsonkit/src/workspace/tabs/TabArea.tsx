@@ -31,7 +31,8 @@ import { createHudsonId } from '../../lib/id';
 import { usePlatform } from '../../platform/PlatformContext';
 import { activityKey, type ActivitySnapshot, type PlatformActivityBridge } from '../../types/activity';
 import type { HudsonApp } from '../../types/app';
-import type { TabDock, TabGroupNode, TabLayoutNode, TabSplitNode } from '../../types/tabs';
+import type { TabWindowPoint } from '../../types/tabWindows';
+import type { TabDock, TabGroupNode, TabLayoutNode, TabLayoutSnapshot, TabSplitNode } from '../../types/tabs';
 import { AppSlotErrorBoundary } from '../shell/AppSlotErrorBoundary';
 import { AppProviderStack } from '../shared/appHost';
 import { useActivities } from './activities';
@@ -49,6 +50,7 @@ import { dockOf, findGroup, locateTab, mainGroups, visibleGroups, type LayoutPla
 import type { AwakeClock, TabLifecycleOptions } from './lifecycle';
 import { TabStrip } from './TabStrip';
 import { useTabLifecycle } from './useTabLifecycle';
+import type { TabWindowPlacement } from './tabWindows';
 import { hasWorkspaceModal } from './workspaceCommands';
 import { PANEL_COMMANDS } from './panels';
 
@@ -184,7 +186,7 @@ export function TabAreaView({
   // misses, so re-measure after every commit. measure() bails out when
   // nothing moved, so this settles in one extra render at most.
   useLayoutEffect(() => measure());
-  const drag = useTabDrag(controller, rootRef, compact || paletteFocus === 'open' || !!controller.pendingClose, rects);
+  const drag = useTabDrag(controller, rootRef, paletteFocus === 'open' || !!controller.pendingClose, compact, rects);
 
   // --- activities ----------------------------------------------------------------
   const activityFor = useCallback(
@@ -281,6 +283,19 @@ export function TabAreaView({
     restoredFocus.current = true;
     return focusPanel(root, selectedId, false);
   }, [controller.restored, controller.pendingClose, paletteFocus, selectedId, measured]);
+
+  const appliedWindowFocus = useRef<TabsController['windowFocus']>(null);
+  useLayoutEffect(() => {
+    const move = controller.windowFocus;
+    const root = rootRef.current;
+    if (!move || !root || appliedWindowFocus.current === move || !measured) return;
+    appliedWindowFocus.current = move;
+    if (move.id !== selectedId || controller.pendingClose || paletteFocus === 'open' || hasWorkspaceModal()) return;
+    const { activeElement, body } = root.ownerDocument;
+    if (activeElement === body || (move.received && activeElement?.closest('[data-tab-area]') === root)) {
+      return focusPanel(root, move.id, false);
+    }
+  }, [controller.windowFocus, controller.pendingClose, paletteFocus, selectedId, measured]);
 
   // Capture before the palette focuses its input. A switch between search
   // and commands keeps the original owner. Wait for a newly opened dock's
@@ -379,6 +394,11 @@ export function TabAreaView({
           data-tab-area=""
           onFocusCapture={watchTabFocus}
           onBlurCapture={stopWatching}
+          onPointerMove={drag.movePointer}
+          onPointerUp={drag.endPointer}
+          onPointerCancel={drag.cancelPointer}
+          onLostPointerCapture={drag.cancelPointer}
+          onClickCapture={drag.suppressDragClick}
           className={`relative h-full w-full min-h-0 min-w-0 overflow-hidden bg-background ${className ?? ''}`}
         >
           {!controller.ready ? null : compact ? (
@@ -696,6 +716,7 @@ function ContentLayer({ rects, shownGroups }: { rects: ReadonlyMap<string, Group
             role="tabpanel"
             aria-label={instance.title || app?.name}
             data-tab-panel={instance.instanceId}
+            inert={controller.outgoingTabs.has(instance.instanceId)}
             hidden={!visible}
             className="pointer-events-auto absolute overflow-hidden"
             style={visible ? rect : undefined}
@@ -783,27 +804,60 @@ type TabDrag = {
   dispose(): void;
 };
 
+type WindowDragCandidate = {
+  drag: TabDrag;
+  pointer: number;
+  hover(point: TabWindowPoint | null): void;
+  start: TabWindowPoint;
+  last?: { point: TabWindowPoint; target: PointDrop | null };
+};
+
 function useTabDrag(
   controller: TabsController,
   rootRef: React.RefObject<HTMLDivElement | null>,
   blocked: boolean,
+  compact: boolean,
   rects: ReadonlyMap<string, GroupBounds>,
 ) {
   const [displayed, setDisplayed] = useState<TabDrag | null>(null);
   const [dropCue, setDropCue] = useState<{ mime: string; cue: DropCue } | null>(null);
   const current = useRef<TabDrag | null>(null);
+  const candidate = useRef<WindowDragCandidate | null>(null);
+  const suppressClick = useRef<HTMLElement | null>(null);
   const handoff = useRef<{ tab: string; element: Element | null; editor: HTMLElement | null } | null>(null);
   const { layout } = controller.state.ws;
-  const { dragScope, ready } = controller;
+  const { dragScope, ready, windowTransfer } = controller;
   const valid = useCallback((drag: TabDrag) => {
-    if (blocked || !ready || drag.origin.scope !== dragScope) return false;
+    if (blocked || compact || !ready || drag.origin.scope !== dragScope) return false;
     const loc = locateTab(layout, drag.instanceId);
     return loc?.group.id === drag.origin.group && (!loc.dock || !!layout.docks[loc.dock]?.visible);
-  }, [blocked, dragScope, layout, ready]);
+  }, [blocked, compact, dragScope, layout, ready]);
+
+  // Remote previews have no drag payload. Use the receiver’s own geometry
+  // and the same hit test as the final transfer.
+  const [external, setExternal] = useState<{ scope: typeof dragScope; cue: DropCue } | null>(null);
+  const incoming = !blocked && !displayed && windowTransfer && external && external.scope === dragScope
+    ? external.cue : null;
+  useLayoutEffect(() => {
+    const resolve = (point: TabWindowPoint) => {
+      const root = rootRef.current;
+      if (!root || blocked || hasWorkspaceModal()) return null;
+      return pointDrop(root, layout, rects, point, compact);
+    };
+    return windowTransfer?.setHitTest(resolve, point => {
+      const cue = point && resolve(point)?.cue;
+      setExternal(previous => {
+        if (!cue) return null;
+        if (previous && previous.scope === dragScope && sameDropCue(previous.cue, cue)) return previous;
+        return { scope: dragScope, cue };
+      });
+    });
+  }, [blocked, compact, dragScope, layout, rects, rootRef, windowTransfer]);
 
   const clear = useCallback(() => {
-    const drag = current.current;
+    const drag = current.current ?? candidate.current?.drag;
     current.current = null;
+    candidate.current = null;
     drag?.dispose();
   }, []);
   const finish = () => {
@@ -814,7 +868,9 @@ function useTabDrag(
   const cancel = () => {
     const drag = current.current;
     finish();
-    if (!drag) return;
+    if (drag) restoreDragFocus(drag);
+  };
+  const restoreDragFocus = (drag: TabDrag) => {
     const { source, previousFocus } = drag;
     const doc = source.ownerDocument;
     if (doc.activeElement !== doc.body && !source.contains(doc.activeElement)) return;
@@ -858,23 +914,73 @@ function useTabDrag(
     return area === rootRef.current && Array.from(event.dataTransfer.types).includes(drag.mime) ? drag : null;
   };
 
-  return {
-    dragging: shown?.mime ?? null,
-    dropCue: shown && dropCue?.mime === shown.mime ? dropCue.cue : null,
-    showDropCue(cue: DropCue | null) {
-      const mime = current.current?.mime;
-      setDropCue(previous => {
-        if (!cue || !mime) return null;
-        if (previous?.mime === mime && sameDropCue(previous.cue, cue)) return previous;
-        return { mime, cue };
+  const showDropCue = (cue: DropCue | null) => {
+    const mime = current.current?.mime;
+    setDropCue(previous => {
+      if (!cue || !mime) return null;
+      if (previous?.mime === mime && sameDropCue(previous.cue, cue)) return previous;
+      return { mime, cue };
+    });
+  };
+
+  const moveLocal = (drag: TabDrag, placement: LayoutPlacement, before?: string | null) => {
+    finish();
+    const doc = drag.source.ownerDocument;
+    const element = doc.activeElement;
+    const ownsEditor = (target: Element | null): target is HTMLElement => {
+      const panel = target?.closest<HTMLElement>('[data-tab-panel]');
+      return target instanceof HTMLElement && panel?.dataset.tabPanel === drag.instanceId &&
+        panel.closest('[data-tab-area]') === rootRef.current;
+    };
+    if (element === doc.body || drag.source.contains(element) || ownsEditor(element)) {
+      const editor = ownsEditor(element) ? element : ownsEditor(drag.previousFocus) ? drag.previousFocus : null;
+      handoff.current = { tab: drag.instanceId, element, editor };
+    }
+    controller.ops.moveTo(drag.instanceId, placement, { ...drag.origin, before });
+  };
+
+  const finishPointer = (event: PointerEvent, aborted: boolean) => {
+    const pending = candidate.current;
+    if (!pending || pending.pointer !== event.pointerId) return;
+    const { drag } = pending;
+    if (current.current !== drag) {
+      candidate.current = null;
+      drag.dispose();
+      return;
+    }
+    if (aborted || !valid(drag) || hasWorkspaceModal()) {
+      cancel();
+      return;
+    }
+    const root = rootRef.current;
+    if (!root) return cancel();
+    const point = { x: event.clientX, y: event.clientY };
+    if (!inRect(root.getBoundingClientRect(), point)) {
+      finish();
+      void windowTransfer?.move(drag.instanceId, { kind: 'point', x: event.screenX, y: event.screenY }).then(moved => {
+        if (!moved) restoreDragFocus(drag);
       });
-    },
+      return;
+    }
+    const same = pending.last?.point.x === point.x && pending.last.point.y === point.y;
+    const target = same ? pending.last?.target : pointDrop(root, layout, rects, point, compact, drag.instanceId);
+    if (!target || (target.placement.kind === 'group' && target.before != null && !findGroup(layout, target.placement.group)?.tabs.includes(target.before))) {
+      cancel();
+      return;
+    }
+    moveLocal(drag, target.placement, target.before);
+  };
+
+  return {
+    dragging: shown?.mime ?? (incoming ? 'external' : null),
+    dropCue: shown && dropCue?.mime === shown.mime ? dropCue.cue : incoming,
+    showDropCue,
     leaveDropCue(kind: DropCue['kind'], target: string) {
       setDropCue(previous => previous?.cue.kind === kind && previous.cue.target === target ? null : previous);
     },
     startDrag(event: DragEvent<HTMLElement>, instanceId: string, groupId: string, previousFocus?: Element | null) {
       const loc = locateTab(layout, instanceId);
-      if (!loc || loc.group.id !== groupId || blocked || !ready || hasWorkspaceModal()) {
+      if (!loc || loc.group.id !== groupId || blocked || compact || !ready || hasWorkspaceModal()) {
         event.preventDefault();
         return;
       }
@@ -909,6 +1015,93 @@ function useTabDrag(
         if (key.key === 'Escape') cancel();
       }, { capture: true, signal: events.signal });
     },
+    startWindowDrag(event: PointerEvent<HTMLElement>, instanceId: string, groupId: string) {
+      if (event.button !== 0 || event.pointerType === 'touch' || blocked || compact ||
+          !windowTransfer?.canMove(instanceId) || hasWorkspaceModal()) return;
+      clear();
+      suppressClick.current = null;
+      const source = event.currentTarget;
+      const doc = source.ownerDocument;
+      const pointer = event.pointerId;
+      const events = new AbortController();
+      // Coalesce desktop coordinates to one message per frame. A clear
+      // must supersede queued motion even when no more frames are painted.
+      let frame: number | undefined;
+      let latest: TabWindowPoint | null = null;
+      let hovering = false;
+      const hover = (point: TabWindowPoint | null) => {
+        latest = point;
+        if (!point) {
+          if (frame !== undefined) cancelAnimationFrame(frame);
+          frame = undefined;
+          if (hovering) windowTransfer.hover(null);
+          hovering = false;
+        } else if (frame === undefined) {
+          frame = requestAnimationFrame(() => {
+            frame = undefined;
+            hovering = true;
+            windowTransfer.hover(latest);
+          });
+        }
+      };
+      const drag: TabDrag = {
+        instanceId,
+        origin: { group: groupId, scope: dragScope },
+        mime: createHudsonId('tab-pointer-', 12),
+        source,
+        previousFocus: doc.activeElement,
+        dispose() {
+          events.abort();
+          hover(null);
+          unwatchClose();
+          if (source.hasPointerCapture?.(pointer)) source.releasePointerCapture(pointer);
+        },
+      };
+      const stop = () => {
+        if (current.current === drag) cancel();
+        else if (candidate.current?.drag === drag) {
+          candidate.current = null;
+          drag.dispose();
+        }
+      };
+      const unwatchClose = controller.tab.onClose(instanceId, stop);
+      candidate.current = { drag, pointer, hover, start: { x: event.clientX, y: event.clientY } };
+      try { source.setPointerCapture?.(pointer); } catch { stop(); }
+      doc.addEventListener('keydown', key => {
+        if (key.key !== 'Escape') return;
+        stop();
+      }, { capture: true, signal: events.signal });
+      doc.defaultView?.addEventListener('blur', stop, { signal: events.signal });
+    },
+    movePointer(event: PointerEvent) {
+      const pending = candidate.current;
+      const root = rootRef.current;
+      if (!pending || pending.pointer !== event.pointerId || !root) return;
+      const { drag, start } = pending;
+      if (!valid(drag) || hasWorkspaceModal()) return finishPointer(event, true);
+      const point = { x: event.clientX, y: event.clientY };
+      if (current.current !== drag) {
+        if (Math.max(Math.abs(point.x - start.x), Math.abs(point.y - start.y)) <= 4) return;
+        current.current = drag;
+        suppressClick.current = drag.source;
+        setDisplayed(drag);
+      }
+      event.preventDefault();
+      const inside = inRect(root.getBoundingClientRect(), point);
+      pending.hover(inside ? null : { x: event.screenX, y: event.screenY });
+      const target = inside ? pointDrop(root, layout, rects, point, compact, drag.instanceId) : null;
+      pending.last = { point, target };
+      showDropCue(target?.cue ?? null);
+    },
+    endPointer: (event: PointerEvent) => finishPointer(event, false),
+    cancelPointer: (event: PointerEvent) => finishPointer(event, true),
+    suppressDragClick(event: React.MouseEvent) {
+      const source = suppressClick.current;
+      if (!source || !source.contains(event.target as Node) || event.detail === 0) return;
+      suppressClick.current = null;
+      event.preventDefault();
+      event.stopPropagation();
+    },
     draggedTab(event: DragEvent) {
       return matchingDrag(event);
     },
@@ -921,19 +1114,7 @@ function useTabDrag(
         cancel();
         return;
       }
-      finish();
-      const doc = drag.source.ownerDocument;
-      const element = doc.activeElement;
-      const ownsEditor = (target: Element | null): target is HTMLElement => {
-        const panel = target?.closest<HTMLElement>('[data-tab-panel]');
-        return target instanceof HTMLElement && panel?.dataset.tabPanel === drag.instanceId &&
-          panel.closest('[data-tab-area]') === rootRef.current;
-      };
-      if (element === doc.body || drag.source.contains(element) || ownsEditor(element)) {
-        const editor = ownsEditor(element) ? element : ownsEditor(drag.previousFocus) ? drag.previousFocus : null;
-        handoff.current = { tab: drag.instanceId, element, editor };
-      }
-      controller.ops.moveTo(drag.instanceId, placement, { ...drag.origin, before });
+      moveLocal(drag, placement, before);
     },
     endDrag(event: DragEvent<HTMLElement>) {
       const drag = current.current;
@@ -953,12 +1134,70 @@ const EDGE_SHARE = 0.25;
 const DOCK_TARGET_PX = 28;
 
 function dropEdge(e: DragEvent<HTMLElement>): SplitEdge | 'center' {
-  const r = e.currentTarget.getBoundingClientRect();
-  const x = (e.clientX - r.left) / r.width;
-  const y = (e.clientY - r.top) / r.height;
+  return edgeAt(e.currentTarget.getBoundingClientRect(), { x: e.clientX, y: e.clientY });
+}
+
+function edgeAt(r: Rect, point: TabWindowPoint): SplitEdge | 'center' {
+  const x = (point.x - r.left) / r.width;
+  const y = (point.y - r.top) / r.height;
   const d = { left: x, right: 1 - x, top: y, bottom: 1 - y };
   const [edge, dist] = (Object.entries(d) as Array<[SplitEdge, number]>).sort((a, b) => a[1] - b[1])[0]!;
   return dist < EDGE_SHARE ? edge : 'center';
+}
+
+type PointDrop = TabWindowPlacement & { cue: DropCue };
+
+function inRect(rect: Rect, { x, y }: TabWindowPoint): boolean {
+  return x >= rect.left && y >= rect.top && x < rect.left + rect.width && y < rect.top + rect.height;
+}
+
+function pointDrop(
+  root: HTMLElement, layout: TabLayoutSnapshot, rects: ReadonlyMap<string, GroupBounds>,
+  point: TabWindowPoint, compact: boolean, instanceId?: string,
+): PointDrop | null {
+  const bounds = root.getBoundingClientRect();
+  if (!inRect(bounds, point)) return null;
+  const hit = root.ownerDocument.elementFromPoint?.(point.x, point.y);
+  if (hit && hit.closest('[data-tab-area]') !== root) return null;
+
+  if (!compact) {
+    const left = bounds.left + bounds.width - DOCK_TARGET_PX;
+    const top = bounds.top + bounds.height - DOCK_TARGET_PX;
+    const dock = !layout.docks.bottom?.visible && point.y >= top ? 'bottom'
+      : !layout.docks.right?.visible && point.x >= left && point.y >= bounds.top + 32 ? 'right' : null;
+    if (dock) return { placement: { kind: 'dock', dock }, cue: { kind: 'dock', target: dock } };
+  }
+
+  for (const strip of root.querySelectorAll<HTMLElement>('[data-tab-strip-drop-target]')) {
+    if (strip.closest('[data-tab-area]') !== root || !inRect(strip.getBoundingClientRect(), point)) continue;
+    const groupId = strip.dataset.tabStripDropTarget;
+    const group = groupId && findGroup(layout, groupId);
+    if (!group) continue;
+    let before: string | null = null;
+    for (const header of strip.querySelectorAll<HTMLElement>('[data-tab-id]')) {
+      const id = header.dataset.tabId;
+      const rect = header.getBoundingClientRect();
+      if (id && id !== instanceId && point.x < rect.left + rect.width / 2) {
+        before = id;
+        break;
+      }
+    }
+    const current = instanceId ? group.tabs.indexOf(instanceId) : -1;
+    if (current !== -1 && (group.tabs[current + 1] ?? null) === before) return null;
+    return { placement: { kind: 'group', group: group.id }, before, cue: { kind: 'strip', target: group.id, before } };
+  }
+
+  const source = instanceId ? locateTab(layout, instanceId)?.group : undefined;
+  for (const [group, { rect }] of rects) {
+    if (!findGroup(layout, group) || (compact && group !== layout.focusedGroup)) continue;
+    const absolute = { ...rect, left: rect.left + bounds.left, top: rect.top + bounds.top };
+    if (!inRect(absolute, point)) continue;
+    const edge = compact || dockOf(layout, group) ? 'center' : edgeAt(absolute, point);
+    if (source?.id === group && (edge === 'center' || source.tabs.length === 1)) return null;
+    const placement: LayoutPlacement = edge === 'center' ? { kind: 'group', group } : { kind: 'split', group, edge };
+    return { placement, cue: { kind: 'group', target: group, edge } };
+  }
+  return null;
 }
 
 function previewStyle(edge: SplitEdge | 'center'): React.CSSProperties {
