@@ -72,7 +72,7 @@ export function Sheet01Hero() {
         </h1>
         <div className="hk-hero__aside">
           <p className="hk-lede">
-            A spatial canvas for your apps on iOS, macOS, and the web. The same primitives everywhere: a terminal, commands, and actions your agents can run.
+            Build for the web, macOS, and iOS. Give your apps a canvas, tabs that move between panes, and commands that people and agents can run.
           </p>
           <div className="hero-ctas" data-cal data-cal-label="hero CTAs">
             <button

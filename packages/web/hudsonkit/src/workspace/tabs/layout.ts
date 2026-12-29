@@ -14,6 +14,7 @@ import type {
   TabLayoutSnapshot,
   TabSplitNode,
 } from '../../types/tabs';
+import { restoreWorkspaceSelection } from './workspaceSelection';
 
 export type NewId = () => string;
 
@@ -157,12 +158,6 @@ function pruneGroup(layout: TabLayoutSnapshot, groupId: string): void {
   if (parent.children.length === 1) replaceNode(layout, parent.id, parent.children[0]!);
 }
 
-function setActiveAfterRemoval(group: TabGroupNode, removedIndex: number, wasActive: boolean): void {
-  if (!wasActive) return;
-  // Focus goes to the neighbour on the right, else the left (HUD-015 §10).
-  group.active = group.tabs[removedIndex] ?? group.tabs[removedIndex - 1] ?? null;
-}
-
 /** Pick a focus target after the focused group disappears. */
 function refocus(layout: TabLayoutSnapshot, preferred?: string): void {
   const groups = allGroups(layout);
@@ -196,7 +191,36 @@ export function addTab(
 ): TabLayoutSnapshot {
   const activate = options.activate ?? true;
   const focus = activate && (options.focus ?? true);
-  let next = locateTab(layout, instanceId) ? removeTab(layout, instanceId) : clone(layout);
+  const source = locateTab(layout, instanceId);
+  if (source) {
+    // Validate before detaching. A stale drop must never use the open-tab fallback.
+    const target = placement.kind === 'dock'
+      ? layout.docks[placement.dock]?.group
+      : findGroup(layout, placement.group);
+    if (!target && placement.kind !== 'dock') return layout;
+    if (placement.kind === 'split') {
+      if (dockOf(layout, placement.group) || (target === source.group && source.group.tabs.length === 1)) {
+        return layout;
+      }
+    } else if (target === source.group) {
+      // Reordering must not prune a single-tab group or reset its dock size.
+      const end = target.tabs.length - 1;
+      const index = placement.kind === 'group' && placement.index !== undefined
+        ? clampIndex(placement.index, end) : end;
+      const hidden = source.dock && !layout.docks[source.dock]!.visible;
+      if (index === source.index && !hidden) return layout;
+      const next = clone(layout);
+      const group = groupIn(next, target.id)!;
+      group.tabs.splice(source.index, 1);
+      group.tabs.splice(index, 0, instanceId);
+      if (activate) group.active = instanceId;
+      if (focus) next.focusedGroup = group.id;
+      if (source.dock) next.docks[source.dock]!.visible = true;
+      return next;
+    }
+  }
+
+  let next = source ? detachTab(layout, instanceId, 'move') : clone(layout);
   let target: TabGroupNode;
 
   if (placement.kind === 'dock') {
@@ -241,7 +265,7 @@ export function addTab(
 }
 
 function clampIndex(index: number, length: number): number {
-  return Math.max(0, Math.min(length, Math.trunc(index)));
+  return Number.isNaN(index) ? length : Math.max(0, Math.min(length, Math.trunc(index)));
 }
 
 function splitBeside(
@@ -301,13 +325,26 @@ function clampShare(share: number): number {
  * main group stays (empty). An empty dock is removed (HUD-015 §4).
  */
 export function removeTab(layout: TabLayoutSnapshot, instanceId: string): TabLayoutSnapshot {
+  return detachTab(layout, instanceId, 'close');
+}
+
+/** Release a tab to another window using movement's source-selection rule. */
+export function detachMovedTab(layout: TabLayoutSnapshot, instanceId: string): TabLayoutSnapshot {
+  return detachTab(layout, instanceId, 'move');
+}
+
+function detachTab(layout: TabLayoutSnapshot, instanceId: string, reason: 'close' | 'move'): TabLayoutSnapshot {
   const next = clone(layout);
   const loc = locateTab(next, instanceId);
   if (!loc) return next;
   const { group, index, dock } = loc;
   const wasActive = group.active === instanceId;
   group.tabs.splice(index, 1);
-  setActiveAfterRemoval(group, index, wasActive);
+  if (wasActive) {
+    const left = group.tabs[index - 1];
+    const right = group.tabs[index];
+    group.active = (reason === 'move' ? left ?? right : right ?? left) ?? null;
+  }
 
   if (group.tabs.length === 0) {
     if (dock) {
@@ -323,38 +360,22 @@ export function removeTab(layout: TabLayoutSnapshot, instanceId: string): TabLay
   return next;
 }
 
-function lastMainFocus(layout: TabLayoutSnapshot): string | undefined {
+export function lastMainFocus(layout: TabLayoutSnapshot): string | undefined {
   return mainGroups(layout).find((g) => g.tabs.length > 0)?.id ?? mainGroups(layout)[0]?.id;
 }
 
-/** Move a tab to a new placement. Same as removing then adding it. */
+/**
+ * Move a live tab. A strip index is its final slot after removal. A transfer
+ * selects the left neighbour first in the source and focuses the moved tab.
+ * Stale targets and unchanged slots leave the layout and selection untouched.
+ */
 export function moveTab(
   layout: TabLayoutSnapshot,
   instanceId: string,
   placement: LayoutPlacement,
   newId: NewId,
 ): TabLayoutSnapshot {
-  if (!locateTab(layout, instanceId)) return clone(layout);
-  // Moving within the same group: reorder without pruning the group.
-  if (placement.kind === 'group') {
-    const loc = locateTab(layout, instanceId)!;
-    if (loc.group.id === placement.group) {
-      const next = clone(layout);
-      const group = groupIn(next, placement.group)!;
-      group.tabs.splice(loc.index, 1);
-      const index = placement.index === undefined ? group.tabs.length : clampIndex(placement.index, group.tabs.length);
-      group.tabs.splice(index, 0, instanceId);
-      group.active = instanceId;
-      next.focusedGroup = group.id;
-      return next;
-    }
-  }
-  // Moving the only tab of a group to split that same group is a no-op.
-  if (placement.kind === 'split') {
-    const loc = locateTab(layout, instanceId)!;
-    if (loc.group.id === placement.group && loc.group.tabs.length === 1) return clone(layout);
-  }
-  return addTab(layout, instanceId, placement, newId);
+  return locateTab(layout, instanceId) ? addTab(layout, instanceId, placement, newId) : layout;
 }
 
 /** Make a tab active in its group and focus that group. */
@@ -500,20 +521,22 @@ export function repairLayout(input: unknown, known: ReadonlySet<string>, newId: 
     const tabs: string[] = [];
     for (const t of Array.isArray(raw.tabs) ? raw.tabs : []) {
       if (typeof t !== 'string' || !known.has(t) || seen.has(t)) {
-        dropped.push(String(t));
+        dropped.push(typeof t === 'object' && t !== null ? '[invalid tab]' : String(t));
         repaired = true;
         continue;
       }
       seen.add(t);
       tabs.push(t);
     }
-    const active = typeof raw.active === 'string' && tabs.includes(raw.active) ? raw.active : (tabs[0] ?? null);
+    const active = typeof raw.active === 'string' ? raw.active : null;
     if (active !== raw.active) repaired = true;
     return { type: 'group', id: freshId(raw.id), tabs, active };
   };
 
-  const fixNode = (raw: unknown): TabLayoutNode | null => {
-    if (!raw || typeof raw !== 'object') {
+  const fixNode = (raw: unknown, depth = 0): TabLayoutNode | null => {
+    // Lost instances are recovered by restoreTabState. Bound recursion even for
+    // malformed input supplied by an external store.
+    if (depth > 128 || !raw || typeof raw !== 'object') {
       repaired = true;
       return null;
     }
@@ -531,7 +554,7 @@ export function repairLayout(input: unknown, known: ReadonlySet<string>, newId: 
       const kids: TabLayoutNode[] = [];
       const sizes: number[] = [];
       r.children.forEach((c, i) => {
-        const fixed = fixNode(c);
+        const fixed = fixNode(c, depth + 1);
         if (fixed) {
           kids.push(fixed);
           sizes.push(typeof rawSizes[i] === 'number' ? (rawSizes[i] as number) : NaN);
@@ -544,7 +567,8 @@ export function repairLayout(input: unknown, known: ReadonlySet<string>, newId: 
       }
       const direction = r.direction === 'column' ? 'column' : 'row';
       const normalised = normalise(sizes);
-      if (normalised.some((s, i) => Math.abs(s - (sizes[i] ?? NaN)) > 1e-9)) repaired = true;
+      if (r.direction !== direction || rawSizes.length !== kids.length ||
+          normalised.some((s, i) => !Number.isFinite(sizes[i]) || Math.abs(s - sizes[i]!) > 1e-9)) repaired = true;
       return { type: 'split', id: freshId(r.id), direction, children: kids, sizes: normalised };
     }
     repaired = true;
@@ -572,12 +596,18 @@ export function repairLayout(input: unknown, known: ReadonlySet<string>, newId: 
 
   const layout: TabLayoutSnapshot = { version: 1, root, docks, focusedGroup: '' };
   const focused = typeof src.focusedGroup === 'string' ? src.focusedGroup : '';
-  const target = allGroups(layout).find((g) => g.id === focused);
-  const dockHidden = target && DOCKS.some((d) => docks[d]?.group.id === focused && !docks[d]!.visible);
-  if (target && !dockHidden) layout.focusedGroup = focused;
-  else {
-    repaired = true;
-    layout.focusedGroup = mainGroups(layout)[0]!.id;
-  }
+  const groups = allGroups(layout);
+  const visible = new Set(visibleGroups(layout));
+  const selection = restoreWorkspaceSelection(groups.map(group => ({
+    ...group, visible: visible.has(group),
+  })), focused);
+  // The root always contains at least one visible main group.
+  layout.focusedGroup = selection.focusedGroup!;
+  if (layout.focusedGroup !== focused) repaired = true;
+  groups.forEach((group, i) => {
+    const active = selection.active[i] ?? null;
+    if (group.active !== active) repaired = true;
+    group.active = active;
+  });
   return { layout, dropped, repaired };
 }

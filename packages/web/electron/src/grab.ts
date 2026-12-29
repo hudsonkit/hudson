@@ -6,7 +6,7 @@
 // string and list, drops queries and fragments from URLs (tokens live there),
 // and drops attribute values that look like secrets.
 // ---------------------------------------------------------------------------
-import type { HudsonBrowserRect, HudsonGrabPayload } from 'hudsonkit/bridge-protocol';
+import type { HudsonBrowserRect, HudsonElementPick, HudsonGrabPayload } from 'hudsonkit/bridge-protocol';
 
 export const GRAB_BUDGET = {
   textSnippet: 200,
@@ -122,3 +122,30 @@ export function clampGrabPayload(raw: unknown, react?: unknown): Omit<HudsonGrab
     nearbyText: strings(obj.nearbyText, GRAB_BUDGET.nearbyText, GRAB_BUDGET.nearbyTextEntry).filter((t) => !looksSecret(t)),
   };
 }
+
+/** Keep the small cross-host pick separate from a rich capture. Never trust a
+ * page-supplied URL, attributes, or snippets. Local paths stay on the host. */
+export function clampElementPick(raw: unknown, pageURL: string): HudsonElementPick | null {
+  const t = (raw as { target?: Record<string, unknown> } | null)?.target;
+  if (!t || typeof t.tagName !== 'string' || !/^[a-z][a-z0-9-]{0,79}$/.test(t.tagName)) return null;
+  if (typeof t.selector !== 'string' || !t.selector || t.selector.length > GRAB_BUDGET.selector ||
+      !validSelector.test(t.selector) || looksSecret(t.selector)) return null;
+  const r = t.rect as Record<string, unknown> | undefined;
+  if (!r || ![r.x, r.y, r.width, r.height].every(
+    (n) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1e7
+  )) return null;
+  const bounds = rect(r);
+  if (!bounds.width || !bounds.height) return null;
+  const role = typeof t.role === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(t.role) &&
+    !looksSecret(t.role) ? t.role : null;
+  const name = typeof t.accessibleName === 'string' ? t.accessibleName.trim() : '';
+  const accessibleName = name && name.length <= GRAB_BUDGET.name && !/[\x00-\x1f\x7f<>?]/.test(name)
+    && !looksSecret(name) && !/^(input|textarea|select|option)$/.test(t.tagName) ? name : null;
+  const url = stripUrl(pageURL);
+  return {
+    page: { url: /^https?:/.test(url) && url.length <= 2048 ? url : '' },
+    target: { tagName: t.tagName, selector: t.selector, role, accessibleName, rect: bounds },
+  };
+}
+
+const validSelector = /^(?:#[A-Za-z_][A-Za-z0-9_-]{0,79}|\[data-testid="[A-Za-z_][A-Za-z0-9_-]{0,79}"\]|[A-Za-z][A-Za-z0-9-]{0,79}(?::nth-of-type\([1-9][0-9]*\))?(?: > [A-Za-z][A-Za-z0-9-]{0,79}(?::nth-of-type\([1-9][0-9]*\))?){0,15})$/;

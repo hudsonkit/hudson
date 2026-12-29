@@ -135,6 +135,7 @@ export function HudsonTerminal({ workspace, catalog }: HudsonTerminalProps) {
   }), []);
 
   const relay = useTerminalRelay({
+    lifecycle: 'managed',
     url: 'ws://localhost:3600',
     systemPrompt,
     cwd: '~/hudson',

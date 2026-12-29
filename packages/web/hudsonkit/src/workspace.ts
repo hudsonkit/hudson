@@ -160,6 +160,12 @@ export type {
 export { TabArea, TabAreaView, DEFAULT_TAB_KEY_BINDINGS } from './workspace/tabs/TabArea';
 export type { TabAreaProps, TabAreaViewProps } from './workspace/tabs/TabArea';
 export { TabShell } from './workspace/tabs/TabShell';
+export type { TabShellPanels } from './workspace/tabs/WorkspacePanels';
+export { PANEL_COMMANDS } from './workspace/tabs/panels';
+export type { PanelId, PanelState } from './workspace/tabs/panels';
+export { WorkspaceSettings, WORKSPACE_APPEARANCES, type WorkspaceSettingsProps } from './workspace/settings/WorkspaceSettings';
+export { DEFAULT_WORKSPACE_SHORTCUTS, isWorkspaceShortcuts, type WorkspaceShortcuts } from './platform/workspaceShortcuts';
+export { WORKSPACE_COMMAND_SHORTCUTS, WORKSPACE_SETTINGS_COMMAND } from './workspace/tabs/workspaceCommands';
 export type { TabShellProps } from './workspace/tabs/TabShell';
 export { Docks, usePersistentDocks } from './workspace/tabs/Docks';
 export type { DocksProps, DockSlot, PersistentDockState } from './workspace/tabs/Docks';
@@ -172,6 +178,7 @@ export { planSleep, createAwakeClock, resolveTabLifecycle, DEFAULT_TAB_LIFECYCLE
 export type { TabLifecycleOptions, TabContentState, SleepCandidate, AwakeClock } from './workspace/tabs/lifecycle';
 export { createLocalTabStore, createMemoryTabStore, createTabSaver, tabStorageKey } from './workspace/tabs/store';
 export type { TabSaver } from './workspace/tabs/store';
+export { restoreWorkspaceSelection, type WorkspaceGroup } from './workspace/tabs/workspaceSelection';
 export { restoreTabState, migrateInstance, resolvePlacement, reopenPlacement } from './workspace/tabs/restore';
 export type { RestoredTabs, TombstoneReason } from './workspace/tabs/restore';
 export { AppProviderStack, useAppHooks } from './workspace/shared/appHost';

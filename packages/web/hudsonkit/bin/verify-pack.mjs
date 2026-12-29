@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Fail if a sealed tarball is missing dist/styles.css. With no argument this
+// Fail if a sealed tarball is missing required artifacts. With no argument this
 // checks the package script's default tarball; release automation may pass the
 // path of its immutable, explicitly named artifact.
 // Consumer installs (iris gates, pnpm file: deps, npm tgz) all resolve
@@ -13,6 +13,8 @@ import process from 'node:process';
 
 const pkgRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const required = [
+  'package/dist/browser.js',
+  'package/dist/browser.d.ts',
   'package/dist/styles.css',
   'package/dist/tokens.css',
   'package/dist/styles.d.ts',
@@ -54,11 +56,11 @@ const missing = required.filter((path) => !entries.has(path));
 
 if (missing.length > 0) {
   process.stderr.write(
-    `[hudsonkit] verify-pack: ${tarball} is missing required CSS package files:\n` +
+    `[hudsonkit] verify-pack: ${tarball} is missing required package files:\n` +
       missing.map((path) => `  - ${path}\n`).join('') +
-      'Run `bun run build:css` before pack, and ensure tsup clean preserves styles.css.\n',
+      'Run `bun run build` in packages/web/hudsonkit before packing.\n',
   );
   process.exit(1);
 }
 
-process.stdout.write(`[hudsonkit] verify-pack: ${tarball} includes styles.css ✓\n`);
+process.stdout.write(`[hudsonkit] verify-pack: ${tarball} includes all required files ✓\n`);

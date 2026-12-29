@@ -164,11 +164,16 @@ export function eventMatchesShortcut(
   return typeof event.key === 'string' && event.key.toLowerCase() === parsed.key;
 }
 
-function detectApplePlatform(): boolean {
+export function detectApplePlatform(): boolean {
   if (typeof navigator === 'undefined') return false;
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
   const platform = nav.userAgentData?.platform || nav.platform || nav.userAgent || '';
   return /mac|iphone|ipad|ipod/i.test(platform);
+}
+
+/** Ctrl+P and Ctrl+K belong to the terminal even when a wrapper owns focus. */
+export function isTerminalControlKey(event: KeyboardEvent): boolean {
+  return event.ctrlKey && event.target instanceof Element && !!event.target.closest('[data-hudson-terminal], .xterm');
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -243,8 +248,8 @@ export function useCommandShortcuts(
     const apple = isApplePlatform ?? detectApplePlatform();
 
     const handle = (event: KeyboardEvent): boolean => {
-      if (event.defaultPrevented) return false;
-      if (!allowInEditable && isEditableTarget(event.target)) return false;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return false;
+      if (!allowInEditable && (isEditableTarget(event.target) || isTerminalControlKey(event))) return false;
       for (const command of commandsRef.current) {
         if (!command.shortcut) continue;
         const parsed = parseShortcut(command.shortcut);

@@ -7,6 +7,7 @@ import SidePanel from './chrome/SidePanel';
 import StatusBar from './chrome/StatusBar';
 import CommandDock from './chrome/CommandDock';
 import CommandPalette from './overlays/CommandPalette';
+import { TerminalPanel } from './TerminalPanel';
 import TerminalDrawer from './overlays/TerminalDrawer';
 import { Assistant } from './Assistant';
 import { ObjectCodeSurface, ObjectCodeWorkbench } from './controls/ObjectCodeSurface';
@@ -1018,15 +1019,15 @@ function AppShellInner({
                   />
                 }
               >
-                {resolvedTab === 'terminal' && (
-                  app.slots.Terminal ? (
+                <TerminalPanel active={resolvedTab === 'terminal'}>
+                  {app.slots.Terminal ? (
                     <app.slots.Terminal />
                   ) : (
                     <div className="p-4 font-mono text-[12px] text-muted-foreground">
                       No terminal content
                     </div>
-                  )
-                )}
+                  )}
+                </TerminalPanel>
                 {resolvedTab === 'assistant' && (
                   <Assistant app={app} commands={appCommands} />
                 )}
@@ -1151,6 +1152,7 @@ function DrawerTabs({
           <button
             key={tab}
             type="button"
+            data-hudson-terminal-trigger={tab === 'terminal' ? '' : undefined}
             onClick={() => onSelect(tab)}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[10px] tracking-[0.18em] uppercase font-mono transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
               isActive

@@ -7,6 +7,8 @@ export { createHudsonBridge, HudsonBridgeError } from './bridge';
 export type { HudsonActivityProvider, HudsonBridge, HudsonBridgeOptions, HudsonChannelHandler } from './bridge';
 export { createHudsonWindow, HUDSON_PRELOAD } from './window';
 export type { HudsonWindowOptions } from './window';
+export { installWorkspaceTabWindows } from './tab-windows';
+export type { HudsonWorkspaceTabWindowOptions, HudsonWorkspaceTabWindows } from './tab-windows';
 export {
   allGuests,
   checkGuestAttach,
@@ -36,6 +38,6 @@ export type { HudsonBrowser, HudsonBrowserOptions, HudsonDebuggerLease } from '.
 export { HUDSON_BROWSER_RELAY_VERSION, serveBrowserRelay } from './browser-relay';
 export type { HudsonBrowserRelay, HudsonBrowserRelayInfo, HudsonBrowserRelayOptions } from './browser-relay';
 export { clampGrabPayload, GRAB_BUDGET, looksSecret, stripUrl } from './grab';
-export { hudsonMenuTemplate, installHudsonMenu, TAB_MENU_COMMANDS } from './menu';
+export { hudsonMenuTemplate, installHudsonMenu, TAB_MENU_COMMANDS, TAB_PANEL_MENU_COMMANDS, TAB_SHELL_MENU_COMMANDS } from './menu';
 export type { HudsonMenuCommand, HudsonMenuOptions } from './menu';
 export { quitWhenWindowsClose } from './lifecycle';

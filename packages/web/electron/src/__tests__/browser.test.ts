@@ -101,12 +101,16 @@ import { HUDSON_BROWSER_CHANNEL, type HudsonBrowserEvent } from 'hudsonkit/bridg
 import { capturePng, installBrowser, isBlockedCdpMethod, type HudsonBrowser } from '../browser';
 import { serveBrowserRelay, type HudsonBrowserRelay } from '../browser-relay';
 import { clampGrabPayload, looksSecret, stripUrl } from '../grab';
+import { GRAB_WORLD_ID } from '../grab-script';
 import { installGuests } from '../guests';
 import type { HudsonBridge, HudsonChannelHandler } from '../bridge';
 
 type Contents = InstanceType<typeof import('node:events').EventEmitter> & {
   id: number;
   url: string;
+  executeJavaScriptInIsolatedWorld(world: number, scripts: { code: string }[], gesture: boolean): Promise<unknown>;
+  executeJavaScript(): Promise<unknown>;
+  capturePage(): Promise<unknown>;
   debugger: { attached: boolean; sent: Array<{ method: string }>; emit(event: string, ...args: unknown[]): boolean };
   destroy(): void;
 };
@@ -218,6 +222,132 @@ describe('grab payloads', () => {
     expect(looksSecret('Authorization: Bearer x')).toBe(true);
     expect(looksSecret('Save changes')).toBe(false);
   });
+});
+
+describe('browser element picks', () => {
+  const target = {
+    tagName: 'button',
+    selector: '#save',
+    role: 'button',
+    accessibleName: 'Save',
+    rect: { x: 10, y: 20, width: 70, height: 30 },
+  };
+
+  it('uses one isolated script and the host URL, without page-world inspection or capture', async () => {
+    const { host, request } = setup();
+    const page = attach(host, 'persist:hudson-browser', 'https://example.com/editor?private=1#save');
+    const execute = vi.spyOn(page, 'executeJavaScriptInIsolatedWorld').mockResolvedValue({
+      page: { url: 'https://forged.test/' },
+      target: { ...target, htmlSnippet: '<button>Save</button>' },
+    });
+    const inspect = vi.spyOn(page, 'executeJavaScript');
+    const capture = vi.spyOn(page, 'capturePage');
+    const result = await request({ op: 'element.pick', guestId: page.id });
+    expect(result).toEqual({ page: { url: 'https://example.com/editor' }, target });
+    expect(execute).toHaveBeenCalledExactlyOnceWith(GRAB_WORLD_ID, [{ code: expect.any(String) }], true);
+    expect(inspect).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+    expect(page.listenerCount('did-start-navigation')).toBe(0);
+  });
+
+  it('requires an allowed partition and the owning window for picking and cancellation', async () => {
+    const { host, request } = setup();
+    const other = new E.FakeContents();
+    const page = attach(host, 'persist:hudson-browser');
+    const excluded = attach(host, 'persist:hudson-watch');
+    for (const op of ['element.pick', 'grab.cancel']) {
+      await expect(request({ op, guestId: page.id }, other)).rejects.toThrow("isn't in this window");
+      await expect(request({ op, guestId: excluded.id })).rejects.toThrow('No browser guest');
+    }
+    await expect(browser!.pickElement(excluded.id)).rejects.toThrow('No browser guest');
+  });
+
+  it('does not install a picker into an outgoing document while navigation is pending', async () => {
+    const { host } = setup();
+    const page = attach(host, 'persist:hudson-browser');
+    const execute = vi.spyOn(page, 'executeJavaScriptInIsolatedWorld');
+    page.emit('did-start-loading');
+    expect(await browser!.pickElement(page.id)).toBeNull();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('settles replacements immediately and ignores late answers without cancelling the new pick', async () => {
+    const { host, request } = setup();
+    const page = attach(host, 'persist:hudson-browser');
+    let answer!: (value: unknown) => void;
+    const execute = vi.spyOn(page, 'executeJavaScriptInIsolatedWorld')
+      .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }))
+      .mockResolvedValueOnce(null)
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const first = browser!.pickElement(page.id);
+    const next = browser!.pickElement(page.id);
+    await expect(first).resolves.toBeNull();
+    answer({ target });
+    await Promise.resolve();
+    await request({ op: 'grab.cancel', guestId: page.id });
+    await expect(next).resolves.toBeNull();
+    expect(execute.mock.calls.map((call) => call[2])).toEqual([true, false, true, false]);
+    expect(execute.mock.calls[1][1]).not.toEqual(execute.mock.calls[3][1]);
+    expect(page.listenerCount('did-start-navigation')).toBe(0);
+  });
+
+  it('shares the guest with rich grabs, leaving independent guests alone', async () => {
+    const { host } = setup();
+    const page = attach(host, 'persist:hudson-browser');
+    const other = attach(host, 'persist:hudson-browser');
+    for (const guest of [page, other]) {
+      vi.spyOn(guest, 'executeJavaScriptInIsolatedWorld').mockImplementation(() => new Promise(() => {}));
+    }
+    const independent = browser!.pickElement(other.id);
+    const first = browser!.pickElement(page.id);
+    const rich = browser!.grab(page.id, 'region');
+    await expect(first).resolves.toBeNull();
+    const last = browser!.pickElement(page.id);
+    await expect(rich).resolves.toBeNull();
+    browser!.cancelGrab(page.id);
+    await expect(last).resolves.toBeNull();
+    expect(other.listenerCount('did-start-navigation')).toBe(1);
+    browser!.cancelGrab(other.id);
+    await expect(independent).resolves.toBeNull();
+  });
+
+  it('releases listeners after a script failure and rejects results from a different URL', async () => {
+    const { host } = setup();
+    const page = attach(host, 'persist:hudson-browser');
+    vi.spyOn(page, 'executeJavaScriptInIsolatedWorld')
+      .mockRejectedValueOnce(new Error('no execution context'))
+      .mockResolvedValueOnce({ target });
+    await expect(browser!.pickElement(page.id)).rejects.toThrow('no execution context');
+    expect(page.listenerCount('did-start-navigation')).toBe(0);
+    const next = browser!.pickElement(page.id);
+    page.url = 'https://example.org/after';
+    await expect(next).resolves.toBeNull();
+  });
+
+  it.each(['navigation', 'committed navigation', 'guest closed', 'guest crashed', 'host closed', 'host crashed', 'disposed'])(
+    'ends a pending pick on %s even if the page does not answer',
+    async (reason) => {
+      const { host } = setup();
+      const page = attach(host, 'persist:hudson-browser');
+      const execute = vi.spyOn(page, 'executeJavaScriptInIsolatedWorld').mockImplementation(() => new Promise(() => {}));
+      const pick = browser!.pickElement(page.id);
+      page.emit('did-start-navigation', { isMainFrame: false });
+      expect(page.listenerCount('did-start-navigation')).toBe(1);
+      switch (reason) {
+        case 'navigation': page.emit('did-start-navigation', { isMainFrame: true }); break;
+        case 'committed navigation': page.emit('did-navigate', {}, page.url); break;
+        case 'guest closed': page.destroy(); break;
+        case 'guest crashed': page.emit('render-process-gone'); break;
+        case 'host closed': host.destroy(); break;
+        case 'host crashed': host.emit('render-process-gone'); break;
+        case 'disposed': browser!.dispose(); browser = null; break;
+      }
+      await expect(pick).resolves.toBeNull();
+      if (reason === 'guest crashed' || reason === 'guest closed') expect(execute).toHaveBeenCalledTimes(1);
+      expect(page.listenerCount('did-start-navigation')).toBe(0);
+      expect(host.listenerCount('render-process-gone')).toBe(0);
+    },
+  );
 });
 
 describe('browser guests', () => {

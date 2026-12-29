@@ -155,7 +155,7 @@
     },
     "packages/web/electron": {
       "name": "@hudsonkit/electron",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "devDependencies": {
         "@testing-library/react": "^16.3.2",
         "@types/react": "^19",
@@ -170,7 +170,7 @@
       },
       "peerDependencies": {
         "electron": ">=35",
-        "hudsonkit": ">=0.7.0 <0.8.0",
+        "hudsonkit": ">=0.7.1 <0.8.0",
         "react": "^19.0.0",
       },
       "optionalPeers": [
@@ -179,7 +179,7 @@
     },
     "packages/web/hudsonkit": {
       "name": "hudsonkit",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "bin": {
         "hudsonkit": "./bin/hudsonkit.mjs",
       },

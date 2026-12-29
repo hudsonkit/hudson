@@ -8,6 +8,7 @@ const { WebSocketServer } = require('ws') as typeof import('ws');
 import {
   sessions,
   createSession,
+  closeSession,
   attachSession,
   detachSession,
   destroy,
@@ -180,6 +181,7 @@ export function startServer(port: number, host = process.env.HUDSON_RELAY_HOST |
             type: 'session:ready',
             sessionId: session.id,
             reconnectToken: session.reconnectToken,
+            closeToken: session.closeToken,
             capabilities: RELAY_CAPABILITIES,
           });
           break;
@@ -191,8 +193,9 @@ export function startServer(port: number, host = process.env.HUDSON_RELAY_HOST |
             // Reattaching steals the PTY from whoever holds it, so it demands
             // the ownership token from the original session:ready. Clients
             // without it (stale or hostile) are told to start fresh.
-            if (!verifyReconnectToken(existing, msg.reconnectToken)) {
-              console.warn(`[relay] Session ${existing.id}: reconnect refused (bad ownership token)`);
+            if (!verifyReconnectToken(existing, msg.reconnectToken) ||
+              (msg.controlMode === 'observe' && existing.controlMode !== 'observe')) {
+              console.warn(`[relay] Session ${existing.id}: reconnect refused (ownership or control mode)`);
               send(ws, { type: 'session:expired', sessionId: msg.sessionId });
               break;
             }
@@ -211,12 +214,25 @@ export function startServer(port: number, host = process.env.HUDSON_RELAY_HOST |
               type: 'session:ready',
               sessionId: existing.id,
               reconnectToken: existing.reconnectToken,
+              closeToken: existing.closeToken,
               reconnected: true,
               capabilities: RELAY_CAPABILITIES,
             });
           } else {
             // Session gone — tell the client to start fresh
             send(ws, { type: 'session:expired', sessionId: msg.sessionId });
+          }
+          break;
+        }
+
+        case 'session:close': {
+          // A normal close applies only to this socket. A fresh connection
+          // can retire an orphan by proof, never steal an active session.
+          const id = sessionId ?? msg.sessionId;
+          if (!id || (sessionId && msg.sessionId !== undefined)) return;
+          const session = sessions.get(id);
+          if (session && closeSession(session, ws, sessionId ? undefined : msg.closeToken)) {
+            sessionId = null;
           }
           break;
         }
@@ -295,6 +311,10 @@ export function startServer(port: number, host = process.env.HUDSON_RELAY_HOST |
 
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  server.once('close', () => {
+    process.off('SIGINT', shutdown);
+    process.off('SIGTERM', shutdown);
+  });
 
   return server;
 }

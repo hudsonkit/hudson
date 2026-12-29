@@ -10,14 +10,13 @@ export { BROWSER_TAB_APP_ID, DEFAULT_BROWSER_PARTITION } from '../browser-defaul
 export { browserTabApp, readBrowserTabParams } from './tab-app';
 export type { BrowserTabOptions, BrowserTabParams, BrowserTabViewOptions } from './tab-app';
 export { BrowserView } from './BrowserView';
+export type { HudsonElementPick } from 'hudsonkit/bridge-protocol';
 export type {
   BrowserDriverControls,
   BrowserDriverPlacement,
-  BrowserGrab,
   BrowserSuggestion,
   BrowserViewProps,
   BrowserViewportPreset,
 } from './BrowserView';
-export { displayAddress, DUCKDUCKGO_SEARCH, isLocalUrl, normalizeAddress } from './address';
-export { describeConsoleEntries, describeGrab } from './describe';
-export type { BrowserConsoleEntry, DescribeGrabOptions } from './describe';
+export { describeConsoleEntries, describeGrab, displayAddress, DUCKDUCKGO_SEARCH, isLocalUrl, normalizeAddress } from 'hudsonkit/browser';
+export type { BrowserConsoleEntry, BrowserGrab, DescribeGrabOptions } from 'hudsonkit/browser';

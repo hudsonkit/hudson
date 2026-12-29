@@ -1,0 +1,6 @@
+[
+  { "name": "return adjacent tabs in departure order", "depart": [1, 0], "dock": [1, 0] },
+  { "name": "return adjacent tabs in reverse order", "depart": [1, 0], "dock": [0, 1] },
+  { "name": "return with both neighbors still away", "depart": [0, 1, 2, 3], "dock": [3, 1, 0, 2] },
+  { "name": "return ends before the middle", "depart": [2, 3, 1, 0], "dock": [0, 3, 2, 1] }
+]

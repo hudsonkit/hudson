@@ -11,6 +11,7 @@ import { useTab, type TabsHandle } from '../src/workspace/tabs/controller';
 import { createLayout } from '../src/workspace/tabs/layout';
 import { createMemoryTabStore } from '../src/workspace/tabs/store';
 import { TabArea } from '../src/workspace/tabs/TabArea';
+import { TabShell } from '../src/workspace/tabs/TabShell';
 
 // ---------------------------------------------------------------------------
 // TabArea + controller (HUD-015 step 4): lazy mount, stable content across
@@ -88,6 +89,39 @@ function renderArea(props: Partial<React.ComponentProps<typeof TabArea>> = {}) {
 
 const tabNames = () => screen.queryAllByRole('tab').map((t) => t.getAttribute('aria-label')!.split(',')[0]);
 
+function dragData() {
+  const data = new Map<string, string>();
+  return {
+    effectAllowed: 'uninitialized',
+    dropEffect: 'none',
+    get types() { return [...data.keys()]; },
+    setData: (type: string, value: string) => { data.set(type, value); },
+    getData: (type: string) => data.get(type) ?? '',
+  };
+}
+
+function dragEvent(type: string, target: Element, dataTransfer: ReturnType<typeof dragData>, clientX = 390, clientY = 150) {
+  return fireEvent(target, Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY }), { dataTransfer }));
+}
+
+function tabButton(container: HTMLElement, id: string) {
+  return container.querySelector<HTMLElement>(`[data-tab-id="${id}"]`)!;
+}
+
+async function startDrag(button: HTMLElement, dataTransfer = dragData()) {
+  dragEvent('dragstart', button, dataTransfer);
+  await waitFor(() => expect(button.closest('[data-tab-area]')?.querySelector('[data-tab-drop-group]')).toBeInTheDocument());
+  return dataTransfer;
+}
+
+function clickClose(title: string) {
+  const close = screen.getByRole('button', { name: `Close ${title}` });
+  fireEvent.pointerDown(close, { button: 0 });
+  // A mouse press normally focuses the button before dispatching click.
+  if (fireEvent.mouseDown(close)) close.focus();
+  fireEvent.click(close);
+}
+
 beforeEach(() => {
   mounts.length = 0;
   closes.length = 0;
@@ -129,14 +163,277 @@ describe('TabArea', () => {
     act(() => ref.current!.move('counter-1', { dock: 'bottom' }));
     expect(screen.getByText('one:2:visible')).toBeInTheDocument();
     expect(mounts.filter((id) => id === 'counter-1')).toHaveLength(1);
+    expect(closes).toEqual([]);
+  });
+
+  it('moves to a final group index and inserts newly opened tabs at that index', () => {
+    const { ref } = renderArea();
+    const tabs = () => ref.current!.tabs.map(tab => tab.instanceId);
+    const group = ref.current!.tabs[0]!.group;
+    act(() => ref.current!.move('counter-1', { group, index: 1 }));
+    expect(tabs()).toEqual(['counter-2', 'counter-1', 'counter-3']);
+    expect(ref.current!.tabs.find(tab => tab.active)?.instanceId).toBe('counter-1');
+
+    act(() => { ref.current!.open({ appId: 'counter' }, { placement: { group, index: 0 } }); });
+    expect(tabs()).toEqual(['counter-4', 'counter-2', 'counter-1', 'counter-3']);
+  });
+
+  it('moves immediately after a peer regardless of which side the source starts on', () => {
+    const { ref } = renderArea();
+    const tabs = () => ref.current!.tabs.map(tab => tab.instanceId);
+    act(() => ref.current!.move('counter-1', { beside: 'counter-2' }));
+    expect(tabs()).toEqual(['counter-2', 'counter-1', 'counter-3']);
+    act(() => ref.current!.move('counter-3', { beside: 'counter-2' }));
+    expect(tabs()).toEqual(['counter-2', 'counter-3', 'counter-1']);
+    act(() => ref.current!.move('counter-3', { beside: 'counter-2' }));
+    expect(tabs()).toEqual(['counter-2', 'counter-3', 'counter-1']);
+  });
+
+  it('ignores stale explicit move targets while fresh opens retain the focused-group fallback', () => {
+    const { ref } = renderArea();
+    const group = ref.current!.tabs[0]!.group;
+    act(() => ref.current!.move('counter-2', { dock: 'bottom' }));
+    act(() => ref.current!.focus('counter-1'));
+    const untouched = ref.current!.tabs;
+    act(() => {
+      ref.current!.move('counter-2', { group: 'removed-group', index: 0 });
+      ref.current!.move('counter-2', { beside: 'closed-tab', split: 'right' });
+      ref.current!.move('counter-2', { beside: 'closed-tab' });
+      ref.current!.move('counter-1', { beside: 'counter-2', split: 'right' });
+    });
+    expect(ref.current!.tabs).toBe(untouched);
+
+    act(() => {
+      ref.current!.open({ appId: 'counter' }, { placement: { group: 'removed-group', index: 0 } });
+      ref.current!.open({ appId: 'counter' }, { placement: { beside: 'closed-tab' } });
+    });
+    expect(ref.current!.tabs.filter(tab => tab.group === group).map(tab => tab.instanceId))
+      .toEqual(['counter-1', 'counter-3', 'counter-4', 'counter-5']);
+  });
+
+  it('reorders through the strip and only previews the current valid destination', async () => {
+    const { container, ref } = renderArea();
+    const source = tabButton(container, 'counter-1');
+    const strip = within(container).getByRole('tablist');
+    const data = await startDrag(source);
+    const edge = container.querySelector('[data-tab-dock-target="right"]')!;
+    dragEvent('dragover', edge, data);
+    expect(edge).toHaveAttribute('data-drop-active');
+
+    dragEvent('dragover', strip, data, 5);
+    expect(container.querySelector('[data-tab-insert-marker]')).toBeNull();
+    expect(edge).not.toHaveAttribute('data-drop-active');
+    const body = container.querySelector('[data-tab-drop-group]')!;
+    dragEvent('dragover', body, data, 200);
+    expect(container.querySelector('[data-tab-drop-preview]')).toBeNull();
+
+    source.focus();
+    dragEvent('dragover', strip, data);
+    expect(container.querySelectorAll('[data-tab-insert-marker]')).toHaveLength(1);
+    dragEvent('drop', strip, data);
+    expect(ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['counter-2', 'counter-3', 'counter-1']);
+    expect(source).toHaveFocus();
+    expect(source).toHaveAttribute('aria-selected', 'true');
+    expect(container.querySelector('[data-tab-insert-marker]')).toBeNull();
+
+    dragEvent('drop', strip, data, 5);
+    expect(ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['counter-2', 'counter-3', 'counter-1']);
+  });
+
+  it.each(['stationary', 'moved', 'fresh hover'] as const)('handles a %s strip drop after the hovered peer closes', async (release) => {
+    const { container, ref } = renderArea();
+    const strip = within(container).getByRole('tablist');
+    const sibling = tabButton(container, 'counter-2');
+    const source = tabButton(container, 'counter-3');
+    act(() => ref.current!.focus('counter-2'));
+    sibling.focus();
+    const data = await startDrag(source);
+    dragEvent('dragover', strip, data, 5);
+    expect(container.querySelector('[data-tab-insert-marker]')).toBeInTheDocument();
+
+    act(() => ref.current!.close('counter-1'));
+    expect(container.querySelector('[data-tab-insert-marker]')).toBeNull();
+    if (release === 'fresh hover') {
+      dragEvent('dragover', strip, data, 5);
+      expect(container.querySelector('[data-tab-insert-marker]')).toBeInTheDocument();
+    }
+    dragEvent('drop', strip, data, release === 'moved' ? 6 : 5);
+
+    const stayed = release === 'stationary';
+    expect(ref.current!.tabs.map(tab => tab.instanceId)).toEqual(stayed
+      ? ['counter-2', 'counter-3'] : ['counter-3', 'counter-2']);
+    expect(stayed ? sibling : source).toHaveAttribute('aria-selected', 'true');
+    if (stayed) expect(sibling).toHaveFocus();
+    expect(container.querySelector('[data-tab-insert-marker], [data-tab-drop-preview], [data-tab-dock-target]')).toBeNull();
+  });
+
+  it.each(['right', 'bottom'] as const)('drags to the %s dock and back without losing editor focus or state', async (dock) => {
+    const editor = makeApp('editor', () => <textarea aria-label="Editor" defaultValue="draft" />);
+    const { container, ref } = renderArea({ apps: [...apps, editor], initialTabs: [{ appId: 'editor' }, { appId: 'counter' }] });
+    const source = tabButton(container, 'editor-1');
+    const input = within(container).getByRole<HTMLTextAreaElement>('textbox');
+    input.focus();
+    input.setSelectionRange(1, 4);
+    fireEvent.mouseDown(source, { button: 0 });
+    source.focus(); // Native pointer-down focuses the tab before dragstart.
+    const data = await startDrag(source);
+    const target = container.querySelector(`[data-tab-dock-target="${dock}"]`)!;
+    dragEvent('drop', target, data);
+
+    const dockPane = container.querySelector<HTMLElement>(`[data-dock="${dock}"]`)!;
+    const dockTab = tabButton(dockPane, 'editor-1');
+    expect(dockTab).toHaveAttribute('aria-selected', 'true');
+    expect(within(container).getByRole('textbox')).toBe(input);
+    expect(input).toHaveFocus();
+    expect([input.selectionStart, input.selectionEnd]).toEqual([1, 4]);
+
+    const mainTab = tabButton(container, 'counter-2');
+    const strip = mainTab.closest('[role="tablist"]')!;
+    const back = await startDrag(dockTab);
+    dragEvent('drop', strip, back, 5);
+    expect(ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['editor-1', 'counter-2']);
+    expect(container.querySelector(`[data-dock="${dock}"]`)).toBeNull();
+    expect(within(container).getByRole('textbox')).toBe(input);
+    expect(input).toHaveFocus();
+    expect([input.selectionStart, input.selectionEnd]).toEqual([1, 4]);
+  });
+
+  it('splits at a group edge and rejoins at the center without previewing a lone tab’s own edge', async () => {
+    const { container, ref } = renderArea();
+    const source = tabButton(container, 'counter-1');
+    const main = source.closest<HTMLElement>('[data-tab-group]')!.dataset.tabGroup!;
+    const groupBody = (group: string) => container.querySelector(`[data-tab-drop-group="${group}"]`)!;
+    const outward = await startDrag(source);
+    dragEvent('dragover', groupBody(main), outward, 3);
+    expect(container.querySelector('[data-tab-drop-preview="left"]')).toBeInTheDocument();
+    dragEvent('drop', groupBody(main), outward, 3);
+    const split = ref.current!.tabs.find(tab => tab.instanceId === 'counter-1')!.group;
+    expect(split).not.toBe(main);
+
+    const inward = await startDrag(tabButton(container, 'counter-1'));
+    dragEvent('dragover', groupBody(split), inward, 3);
+    expect(container.querySelector('[data-tab-drop-preview]')).toBeNull();
+    dragEvent('dragover', groupBody(main), inward, 200);
+    expect(container.querySelector('[data-tab-drop-preview="center"]')).toBeInTheDocument();
+    dragEvent('drop', groupBody(main), inward, 200);
+    expect(ref.current!.tabs.map(tab => tab.group)).toEqual([main, main, main]);
+    expect(mounts.filter(id => id === 'counter-1')).toHaveLength(1);
+  });
+
+  it('rejects foreign drags even when both workspaces contain the same tab IDs', async () => {
+    const options = { newInstanceId: (appId: string) => appId, initialTabs: [{ appId: 'counter' }, { appId: 'hold' }] };
+    const first = renderArea(options);
+    const second = renderArea(options);
+    const foreign = await startDrag(tabButton(first.container, 'counter'));
+    const local = await startDrag(tabButton(second.container, 'counter'));
+    const strip = within(second.container).getByRole('tablist');
+    expect(dragEvent('dragover', strip, foreign)).toBe(true);
+    expect(second.container.querySelector('[data-tab-insert-marker]')).toBeNull();
+    dragEvent('drop', strip, foreign);
+    expect(second.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['counter', 'hold']);
+    dragEvent('drop', strip, local);
+    expect(second.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['hold', 'counter']);
+    expect(first.ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['counter', 'hold']);
+  });
+
+  it('invalidates a drag when the controller changes window with the same group and tab IDs', async () => {
+    const ref = createRef<TabsHandle>();
+    const initialTabs = [{ appId: 'counter' }, { appId: 'hold' }];
+    const area = (windowId: string) => (
+      <TabArea ref={ref} apps={apps} storeKey={{ windowId }} initialTabs={initialTabs}
+        newGroupId={() => 'same-group'} newInstanceId={appId => appId} />
+    );
+    const { container, rerender } = render(area('one'));
+    const data = await startDrag(tabButton(container, 'counter'));
+    rerender(area('two'));
+    const strip = within(container).getByRole('tablist');
+    expect(container.querySelector('[data-tab-drop-group]')).toBeNull();
+    dragEvent('drop', strip, data);
+    expect(ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['counter', 'hold']);
+  });
+
+  it('clears the gesture on Escape, including before the delayed drop targets mount', async () => {
+    const { container, ref } = renderArea();
+    const source = tabButton(container, 'counter-1');
+    const strip = within(container).getByRole('tablist');
+    const early = dragData();
+    dragEvent('dragstart', source, early);
+    fireEvent.keyDown(source, { key: 'Escape' });
+    const next = await startDrag(source);
+    dragEvent('drop', strip, early);
+    expect(ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['counter-1', 'counter-2', 'counter-3']);
+
+    dragEvent('dragover', strip, next);
+    expect(container.querySelector('[data-tab-insert-marker]')).toBeInTheDocument();
+    fireEvent.keyDown(source, { key: 'Escape' });
+    expect(container.querySelector('[data-tab-drop-group]')).toBeNull();
+    expect(container.querySelector('[data-tab-insert-marker]')).toBeNull();
+    dragEvent('drop', strip, next);
+    expect(ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['counter-1', 'counter-2', 'counter-3']);
+  });
+
+  it('allows a neighboring tab to close during a drag and rejects a closed and reopened source', async () => {
+    const { container, ref } = renderArea();
+    const source = tabButton(container, 'counter-2');
+    const strip = within(container).getByRole('tablist');
+    const data = await startDrag(source);
+    act(() => ref.current!.close('counter-1'));
+    dragEvent('drop', strip, data);
+    expect(ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['counter-3', 'counter-2']);
+
+    const stale = await startDrag(source);
+    act(() => {
+      ref.current!.close('counter-2');
+      ref.current!.reopen();
+    });
+    expect(container.querySelector('[data-tab-drop-group]')).toBeNull();
+    dragEvent('drop', strip, stale, 5);
+    expect(ref.current!.tabs.map(tab => tab.instanceId)).toEqual(['counter-3', 'counter-2']);
   });
 
   it('closes, focuses the right neighbour, and runs onClose once', () => {
     renderArea();
-    fireEvent.click(screen.getByRole('button', { name: 'Close one' }));
+    clickClose('one');
     expect(tabNames()).toEqual(['two', 'counter']);
-    expect(screen.getByRole('tab', { selected: true })).toHaveAttribute('aria-label', 'two');
+    expect(screen.getByRole('tab', { selected: true, name: 'two' })).toHaveFocus();
     expect(closes).toEqual(['counter-1']);
+  });
+
+  it('leaves a composer focused when a background tab closes', () => {
+    const composer = makeApp('composer', () => <input defaultValue="draft" />);
+    renderArea({ apps: [...apps, composer], initialTabs: [{ appId: 'composer' }, { appId: 'counter' }] });
+    const input = screen.getByRole('textbox');
+    input.focus();
+    clickClose('counter');
+    expect(tabNames()).toEqual(['composer']);
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('draft');
+  });
+
+  it('returns to the strip when the editor that held focus closes', () => {
+    const editor = makeApp('editor', () => <input />);
+    renderArea({ apps: [...apps, editor], initialTabs: [{ appId: 'editor' }, { appId: 'counter' }] });
+    screen.getByRole('textbox').focus();
+    clickClose('editor');
+    expect(screen.getByRole('tab', { selected: true })).toHaveFocus();
+  });
+
+  it('returns to the main strip when the focused split closes', () => {
+    const { ref } = renderArea();
+    act(() => ref.current!.move('counter-1', 'right'));
+    const tab = screen.getByRole('tab', { name: 'one' });
+    tab.focus();
+    act(() => ref.current!.close('counter-1'));
+    expect(screen.getByRole('tab', { selected: true, name: 'two' })).toHaveFocus();
+  });
+
+  it('respects a newly mounted pane that takes focus', () => {
+    const editor = makeApp('editor', () => <input autoFocus />);
+    renderArea({ apps: [...apps, editor], initialTabs: [{ appId: 'counter' }, { appId: 'editor' }] });
+    const tab = screen.getByRole('tab', { selected: true });
+    tab.focus();
+    fireEvent.keyDown(tab, { key: 'Delete' });
+    expect(screen.getByRole('textbox')).toHaveFocus();
   });
 
   it('does not run onClose on unmount', () => {
@@ -147,20 +444,40 @@ describe('TabArea', () => {
 
   it('asks before closing a tab that holds work', () => {
     const { ref } = renderArea({ initialTabs: [{ appId: 'hold' }, { appId: 'counter' }] });
+    const tab = screen.getByRole('tab', { selected: true });
+    tab.focus();
     act(() => ref.current!.close('hold-1'));
     const dialog = screen.getByRole('alertdialog');
     expect(dialog).toHaveTextContent('The recording will stop.');
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(tabNames()).toContain('hold');
+    expect(tab).toHaveFocus();
     act(() => ref.current!.close('hold-1'));
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Close tab' }));
     expect(tabNames()).not.toContain('hold');
+    expect(screen.getByRole('tab', { selected: true })).toHaveFocus();
     expect(ref.current!.heldWork()).toEqual([]);
   });
 
   it('reports held work for a native quit prompt', () => {
     const { ref } = renderArea({ initialTabs: [{ appId: 'hold', title: 'Mic' }] });
     expect(ref.current!.heldWork()).toEqual([{ instanceId: 'hold-1', title: 'Mic', label: 'The recording' }]);
+  });
+
+  it('returns to the editing target on Escape from a held-work prompt', () => {
+    const editor = makeApp('editor', () => <><HoldContent /><input /></>);
+    render(
+      <React.StrictMode>
+        <TabArea apps={[editor]} initialTabs={[{ appId: 'editor' }]} />
+      </React.StrictMode>,
+    );
+    const input = screen.getByRole('textbox');
+    input.focus();
+    clickClose('editor');
+    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
+    expect(input).toHaveFocus();
+    expect(screen.getByRole('tab')).toHaveAttribute('aria-label', 'editor, has running work');
   });
 
   it('reopens the last closed tab where it was', () => {
@@ -201,6 +518,62 @@ describe('TabArea', () => {
     expect(tabNames()).toContain('four');
     expect(ref.current!.runCommand('tabs.open', { request: { appId: 'nope' } })).toBe(false);
     expect(ref.current!.runCommand('unknown.command')).toBe(false);
+  });
+
+  it('moves the focused tab through the palette and hides unavailable movement commands', () => {
+    const ref = createRef<TabsHandle>();
+    const app = {
+      ...counterApp,
+      hooks: {
+        ...counterApp.hooks,
+        useCommands: () => [{ id: 'tabs.move-right', label: 'App Move Right', action: () => {} }],
+      },
+    };
+    const { container } = render(
+      <TabShell ref={ref} workspace={{ id: 'movements', name: 'Movements', mode: 'panel', apps: [{ app }] }}
+        store={null} managedTheme={false}
+        initialTabs={['one', 'two', 'three'].map(label => ({ appId: 'counter', title: label, params: { label } }))} />,
+    );
+    const palette = () => fireEvent.click(screen.getByRole('button', { name: /Command palette/ }));
+    const option = (name: string) => screen.queryByRole('option', { name });
+    const choose = (name: string) => fireEvent.click(screen.getByRole('option', { name }));
+
+    expect(ref.current!.runCommand('tabs.move-left')).toBe(false);
+    palette();
+    expect(option('Move Tab Left')).toBeNull();
+    expect(option('Move Tab to Main Area')).toBeNull();
+    expect(option('App Move Right')).toBeNull();
+    choose('Move Tab Right');
+    expect(tabNames()).toEqual(['two', 'one', 'three']);
+    expect(screen.getByRole('tab', { name: 'one', selected: true })).toHaveFocus();
+
+    palette();
+    choose('Move Tab Left');
+    expect(tabNames()).toEqual(['one', 'two', 'three']);
+
+    palette();
+    choose('Move Tab to Right Dock');
+    const right = container.querySelector<HTMLElement>('[data-dock="right"]')!;
+    expect(within(right).getByRole('tab', { name: 'one', selected: true })).toBeInTheDocument();
+    expect(ref.current!.runCommand('tabs.move-to-right-dock')).toBe(false);
+    palette();
+    expect(option('Move Tab to Right Dock')).toBeNull();
+    expect(option('Hide Right Dock')).toBeInTheDocument();
+    choose('Move Tab to Bottom Dock');
+    expect(container.querySelector('[data-dock="right"]')).toBeNull();
+    const bottom = container.querySelector<HTMLElement>('[data-dock="bottom"]')!;
+    expect(within(bottom).getByRole('tab', { name: 'one', selected: true })).toHaveFocus();
+
+    palette();
+    expect(option('Move Tab to Bottom Dock')).toBeNull();
+    expect(option('Move Tab Right')).toBeNull();
+    expect(option('Hide Bottom Dock')).toBeInTheDocument();
+    choose('Move Tab to Main Area');
+    expect(container.querySelector('[data-dock="bottom"]')).toBeNull();
+    expect(tabNames()).toEqual(['two', 'three', 'one']);
+    expect(screen.getByRole('tab', { name: 'one', selected: true })).toHaveFocus();
+    expect(ref.current!.runCommand('tabs.move-to-main')).toBe(false);
+    expect(ref.current!.tabs).toHaveLength(3);
   });
 
   it('follows the native command bridge and binds no page keys', () => {
@@ -274,6 +647,7 @@ describe('TabArea', () => {
     fireEvent.keyDown(second!, { key: 'Delete' });
     // Focus moves to the right neighbour, which mounts and titles itself.
     expect(tabNames()).toEqual(['one', 'three']);
+    expect(screen.getByRole('tab', { selected: true, name: 'three' })).toHaveFocus();
   });
 
   it('closes on middle-click', () => {
@@ -298,6 +672,51 @@ describe('TabArea', () => {
 });
 
 describe('TabArea persistence', () => {
+  it('restores focus inside the selected split once and leaves later edits alone', async () => {
+    function Editor() {
+      return <input data-hudson-restore-focus="" aria-label={useTab().instanceId} />;
+    }
+    const store = createMemoryTabStore({
+      'hudson.tabs:ws:main': {
+        instances: ['a', 'b'].map(instanceId => ({ instanceId, appId: 'editor' })),
+        layout: {
+          version: 1, focusedGroup: 'right', docks: {},
+          root: {
+            type: 'split', id: 'split', direction: 'row', sizes: [0.6, 0.4],
+            children: [
+              { type: 'group', id: 'left', tabs: ['a'], active: 'a' },
+              { type: 'group', id: 'right', tabs: ['b'], active: 'b' },
+            ],
+          },
+        },
+        recentlyClosed: [],
+      },
+    });
+    const { ref } = renderArea({ store, storeKey: { workspaceId: 'ws' }, apps: [makeApp('editor', Editor)] });
+    const right = await screen.findByRole('textbox', { name: 'b' });
+    await waitFor(() => expect(right).toHaveFocus());
+    const left = screen.getByRole('textbox', { name: 'a' });
+    act(() => left.focus());
+    act(() => void ref.current!.open({ appId: 'editor' }, { inactive: true }));
+    expect(left).toHaveFocus();
+  });
+
+  it('preserves an existing search selection while a workspace loads', async () => {
+    render(<input aria-label="Search" />);
+    const search = screen.getByRole('textbox', { name: 'Search' });
+    search.focus();
+    const store = createMemoryTabStore({
+      'hudson.tabs:ws:main': {
+        layout: createLayout(() => 'group', ['x']),
+        instances: [{ instanceId: 'x', appId: 'counter' }],
+        recentlyClosed: [],
+      },
+    });
+    renderArea({ store, storeKey: { workspaceId: 'ws' } });
+    await screen.findByText('counter:0:visible');
+    expect(search).toHaveFocus();
+  });
+
   it('restores a saved workspace, with tombstones for unknown apps', async () => {
     const newId = (() => {
       let n = 0;
@@ -316,6 +735,7 @@ describe('TabArea persistence', () => {
     await waitFor(() => expect(tabNames()).toEqual(['Old tool', 'saved one']));
     expect(screen.getByText('The app for this tab isn’t available here.')).toBeInTheDocument();
     expect(mounts).toEqual([]);
+    expect(screen.getAllByRole('tab')[0]).toHaveFocus();
   });
 
   it('keeps a tab opened before the saved workspace loads', async () => {

@@ -27,6 +27,7 @@ import {
   createElement,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -35,6 +36,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { usePlatform, useTab, type PlatformChannelBridge } from 'hudsonkit/context';
 import {
@@ -43,14 +45,15 @@ import {
   HUDSON_GUESTS_CHANNEL,
   type HudsonBrowserDriver,
   type HudsonBrowserEvent,
+  type HudsonElementPick,
   type HudsonGrabKind,
   type HudsonGrabResult,
   type HudsonGuestsEvent,
 } from 'hudsonkit/bridge-protocol';
-import { displayAddress, DUCKDUCKGO_SEARCH, normalizeAddress } from './address';
-import { describeConsoleEntries, type BrowserConsoleEntry } from './describe';
-
-export type BrowserGrab = NonNullable<HudsonGrabResult>;
+import {
+  describeConsoleEntries, displayAddress, DUCKDUCKGO_SEARCH, normalizeAddress,
+  type BrowserConsoleEntry, type BrowserGrab,
+} from 'hudsonkit/browser';
 
 export type BrowserViewportPreset = 'desktop' | 'tablet' | 'mobile';
 
@@ -84,7 +87,9 @@ export interface BrowserViewProps {
   onFavicon?: (url: string | null) => void;
   /** Called when a page settles with a URL/title so the app can record history. */
   onVisit?: (entry: { url: string; title: string }) => void;
-  /** Turns on the grab buttons. Gets what the person picked. */
+  /** Use the shared, lightweight element picker for the element button, even when onGrab is also set. */
+  onElementPick?: (pick: HudsonElementPick) => void;
+  /** Enable rich element, region and page grabs. onElementPick takes precedence for elements. */
   onGrab?: (grab: BrowserGrab) => void;
   /** Optional handler for sending captured console output to chat. */
   onSendConsole?: (entries: readonly BrowserConsoleEntry[], page: { url: string; title: string }) => void;
@@ -135,6 +140,7 @@ type LoadError = { code: number; description: string; url: string };
 const CRASH_WINDOW_MS = 30_000;
 const CRASH_DELAYS = [250, 500, 1000];
 const ERR_ABORTED = -3;
+const SHELL_DIALOG = '[data-hudson-command-palette], [data-hudson-settings]';
 const MAX_CONSOLE_ENTRIES = 60;
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const VIEWPORT_WIDTHS: Record<BrowserViewportPreset, number | null> = {
@@ -248,8 +254,20 @@ function useBrowserSupport(channels: PlatformChannelBridge | undefined): Browser
 export function BrowserView(props: BrowserViewProps) {
   const support = useBrowserSupport(usePlatform().channels);
   const { className, style } = props;
-  if (support.state === 'ready') return <BrowserViewReady {...props} />;
-  if (support.state === 'checking') return <div className={className} style={{ ...fill, ...style }} />;
+  // TabArea can restore before the guest policy check returns. Transfer focus
+  // only if the placeholder still owns it when React removes that node.
+  const pendingFocus = useRef(false);
+  const checkingRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    return () => {
+      pendingFocus.current = node.ownerDocument.activeElement === node;
+    };
+  }, []);
+  if (support.state === 'ready') return <BrowserViewReady {...props} pendingFocus={pendingFocus} />;
+  if (support.state === 'checking') {
+    const target = props.toolbar === false ? {} : { ref: checkingRef, tabIndex: -1, 'data-hudson-restore-focus': '' };
+    return <div {...target} className={className} style={{ ...fill, ...style }} />;
+  }
   if (support.state === 'web') {
     return (
       <div className={className} style={{ ...fill, ...centered, ...style }}>
@@ -265,8 +283,9 @@ export function BrowserView(props: BrowserViewProps) {
   );
 }
 
-function BrowserViewReady(props: BrowserViewProps) {
+function BrowserViewReady(props: BrowserViewProps & { pendingFocus: RefObject<boolean> }) {
   const {
+    pendingFocus,
     url,
     partition,
     appId,
@@ -275,6 +294,7 @@ function BrowserViewReady(props: BrowserViewProps) {
     onTitle,
     onFavicon,
     onVisit,
+    onElementPick,
     onGrab,
     onSendConsole,
     actions,
@@ -295,12 +315,39 @@ function BrowserViewReady(props: BrowserViewProps) {
 
   const viewRef = useRef<WebviewElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  useLayoutEffect(() => {
+    if (!pendingFocus.current) return;
+    pendingFocus.current = false;
+    const input = inputRef.current;
+    if (input && tab.active && tab.visible && input.ownerDocument.activeElement === input.ownerDocument.body) {
+      input.focus({ preventScroll: true });
+    }
+  }, [pendingFocus, tab.active, tab.visible]);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const [guestId, setGuestId] = useState<number | null>(null);
   const [generation, setGeneration] = useState(0);
   const [current, setCurrent] = useState(url);
   const [pageTitle, setPageTitle] = useState('');
   const [address, setAddress] = useState<string | null>(null);
+  // The field normally discards an unsubmitted address on blur. A shell
+  // dialog temporarily borrows focus, so keep a private, one-use edit here.
+  const suspendedEdit = useRef<{
+    value: string;
+    start: number;
+    end: number;
+    direction: 'forward' | 'backward' | 'none';
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (address === null || !suspendedEdit.current) return;
+    // React has put the draft back. Restore the caret before another key
+    // can land in the field, even when the next animation frame is delayed.
+    const edit = suspendedEdit.current;
+    suspendedEdit.current = null;
+    const input = inputRef.current;
+    if (input && input.ownerDocument.activeElement === input && input.value === edit.value) {
+      input.setSelectionRange(edit.start, edit.end, edit.direction);
+    }
+  }, [address]);
   const [selectedSuggestion, setSelectedSuggestion] = useState(-1);
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState({ back: false, forward: false });
@@ -308,6 +355,7 @@ function BrowserViewReady(props: BrowserViewProps) {
   const [crashed, setCrashed] = useState(false);
   const [driver, setDriver] = useState<HudsonBrowserDriver | null>(null);
   const [grabbing, setGrabbing] = useState<HudsonGrabKind | null>(null);
+  const cancelActiveGrab = useRef<(() => void) | null>(null);
   const [devtoolsOpen, setDevtoolsOpen] = useState(false);
   const [pipOpen, setPipOpen] = useState(false);
   const [viewportPreset, setViewportPreset] = useState<BrowserViewportPreset>('desktop');
@@ -340,8 +388,8 @@ function BrowserViewReady(props: BrowserViewProps) {
     void view.loadURL(url).catch(() => {});
   }, [url]);
 
-  // Wire the guest's events. Runs again on each remount (generation).
-  useEffect(() => {
+  // Bind during commit on every remount. A fast guest can emit dom-ready before passive effects run.
+  useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     const sync = () => setHistory({ back: view.canGoBack(), forward: view.canGoForward() });
@@ -587,10 +635,12 @@ function BrowserViewReady(props: BrowserViewProps) {
     [crashed, current, error, loading, navigate],
   );
 
-  // Native menu accelerators arrive here even while the <webview> guest has focus.
+  // The host sends each accelerator to the whole window, even while a
+  // <webview> has focus. Only the focused split can act on browser commands.
   useEffect(() => {
-    if (!tab.visible || !platform.commands) return;
+    if (!tab.active || !tab.visible || !platform.commands) return;
     return platform.commands.subscribe((command) => {
+      if (!command.startsWith('browser.') || document.querySelector(SHELL_DIALOG)) return;
       switch (command) {
         case 'browser.devtools':
           toggleDevTools();
@@ -618,7 +668,7 @@ function BrowserViewReady(props: BrowserViewProps) {
           break;
       }
     });
-  }, [applyZoom, focusAddress, openFind, platform.commands, reload, stepZoom, tab.visible, toggleDevTools]);
+  }, [applyZoom, focusAddress, openFind, platform.commands, reload, stepZoom, tab.active, tab.visible, toggleDevTools]);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -656,20 +706,37 @@ function BrowserViewReady(props: BrowserViewProps) {
     reload(event.shiftKey);
   };
 
+  // Switching tabs hides the guest without unmounting it.
+  useEffect(() => () => cancelActiveGrab.current?.(), [browser, guestId, tab.visible]);
+
   const grab = async (kind: HudsonGrabKind) => {
-    if (guestId === null || !browser || !onGrab) return;
-    if (grabbing) {
-      void browser.request({ op: 'grab.cancel', guestId }).catch(() => {});
+    if (guestId === null || !browser) return;
+    if (cancelActiveGrab.current) {
+      cancelActiveGrab.current();
       return;
     }
+    const cancel = () => {
+      cancelActiveGrab.current = null;
+      setGrabbing(null);
+      void browser.request({ op: 'grab.cancel', guestId }).catch(() => {});
+    };
+    cancelActiveGrab.current = cancel;
     setGrabbing(kind);
     try {
-      const result = (await browser.request({ op: 'grab', guestId, kind })) as HudsonGrabResult;
-      if (result) onGrab(result);
+      if (kind === 'element' && onElementPick) {
+        const pick = (await browser.request({ op: 'element.pick', guestId })) as HudsonElementPick | null;
+        if (pick && cancelActiveGrab.current === cancel) onElementPick(pick);
+      } else if (onGrab) {
+        const result = (await browser.request({ op: 'grab', guestId, kind })) as HudsonGrabResult;
+        if (result && cancelActiveGrab.current === cancel) onGrab(result);
+      }
     } catch {
       // The page went away or refused; nothing was picked.
     } finally {
-      setGrabbing(null);
+      if (cancelActiveGrab.current === cancel) {
+        cancelActiveGrab.current = null;
+        setGrabbing(null);
+      }
     }
   };
 
@@ -772,17 +839,35 @@ function BrowserViewReady(props: BrowserViewProps) {
             </ToolButton>
             <input
               ref={inputRef}
+              data-hudson-restore-focus=""
               aria-label="Address"
               spellCheck={false}
               autoCapitalize="off"
               autoCorrect="off"
               value={address ?? displayAddress(current)}
               onFocus={(e) => {
-                setAddress(current);
+                const input = e.currentTarget;
                 setSelectedSuggestion(-1);
-                requestAnimationFrame(() => e.target.select());
+                if (input.hasAttribute('data-hudson-returning-focus') && suspendedEdit.current) {
+                  setAddress(suspendedEdit.current.value);
+                  return;
+                }
+                suspendedEdit.current = null;
+                setAddress(current);
+                requestAnimationFrame(() => {
+                  if (input.ownerDocument.activeElement === input && input.value === current) input.select();
+                });
               }}
-              onBlur={() => {
+              onBlur={(e) => {
+                const input = e.currentTarget;
+                suspendedEdit.current = e.relatedTarget instanceof Element && e.relatedTarget.closest(SHELL_DIALOG)
+                  ? {
+                      value: input.value,
+                      start: input.selectionStart ?? 0,
+                      end: input.selectionEnd ?? 0,
+                      direction: input.selectionDirection ?? 'none',
+                    }
+                  : null;
                 setAddress(null);
                 setSelectedSuggestion(-1);
               }}
@@ -827,11 +912,13 @@ function BrowserViewReady(props: BrowserViewProps) {
                 {errorCount > 0 ? errorCount : warningCount}
               </button>
             ) : null}
+            {onElementPick || onGrab ? (
+              <ToolButton label={grabbing === 'element' ? 'Cancel pick' : 'Pick an element'} active={grabbing === 'element'} disabled={guestId === null} onClick={() => void grab('element')}>
+                <path d="M3 3l4.5 10 1.5-4 4-1.5z" />
+              </ToolButton>
+            ) : null}
             {onGrab ? (
               <>
-                <ToolButton label={grabbing === 'element' ? 'Cancel pick' : 'Pick an element'} active={grabbing === 'element'} disabled={guestId === null} onClick={() => void grab('element')}>
-                  <path d="M3 3l4.5 10 1.5-4 4-1.5z" />
-                </ToolButton>
                 <ToolButton label={grabbing === 'region' ? 'Cancel area' : 'Capture an area'} active={grabbing === 'region'} disabled={guestId === null} onClick={() => void grab('region')}>
                   <path d="M2.5 5V2.5H5M11 2.5h2.5V5M13.5 11v2.5H11M5 13.5H2.5V11" />
                 </ToolButton>
@@ -937,6 +1024,9 @@ function BrowserViewReady(props: BrowserViewProps) {
               partition,
               src: shown.current,
               allowpopups: 'true',
+              // Switching to a loaded page resumes it. Startup restore and
+              // guests that cannot take input yet retain the address target.
+              'data-hudson-command-focus': guestId !== null && !error && !loading ? '' : undefined,
               style: { position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'flex', background: 'white' },
             })
           )}

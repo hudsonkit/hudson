@@ -4,11 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { terminalThemeById, xtermThemeFor } from '../src/components/terminalThemes';
 import { useTerminalRelay, type TerminalRelayHandle, type UseTerminalRelayOptions } from '../src/hooks/useTerminalRelay';
 import {
+  HUDSON_TERMINAL_VOICE_SUBMIT_EVENT,
   HUDSON_TERMINAL_VOICE_TRANSCRIPT_EVENT,
   TerminalRelay,
   type TerminalRelayRef,
 } from '../src/components/TerminalRelay';
 import TerminalDrawer from '../src/components/overlays/TerminalDrawer';
+import { TerminalPanel } from '../src/components/TerminalPanel';
 
 interface MockTerminalInstance {
   cols: number;
@@ -59,7 +61,11 @@ vi.mock('@xterm/xterm', () => {
       addon?._attachTerminal?.(this);
     }
 
-    open() {}
+    private textarea = document.createElement('textarea');
+    open(container: HTMLElement) {
+      this.textarea.className = 'xterm-helper-textarea';
+      container.append(this.textarea);
+    }
 
     resize(cols: number, rows: number) {
       this.cols = cols;
@@ -78,6 +84,7 @@ vi.mock('@xterm/xterm', () => {
     }
 
     focus() {
+      this.textarea.focus();
       this.focused = true;
     }
 
@@ -86,6 +93,7 @@ vi.mock('@xterm/xterm', () => {
     }
 
     dispose() {
+      this.textarea.remove();
       this.disposed = true;
     }
   }
@@ -287,6 +295,162 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+function dictate(transcript: string) {
+  act(() => {
+    window.dispatchEvent(new CustomEvent(HUDSON_TERMINAL_VOICE_TRANSCRIPT_EVENT, { detail: { transcript } }));
+    window.dispatchEvent(new CustomEvent(HUDSON_TERMINAL_VOICE_SUBMIT_EVENT));
+  });
+}
+
+describe('Terminal visibility and focus', () => {
+  it('mounts once on first reveal and only drains output while hidden', async () => {
+    const { relay, getOutputHandler } = createRelay();
+    const ref = createRef<TerminalRelayRef>();
+    const panel = (active: boolean) => (
+      <TerminalPanel active={active}>
+        <TerminalRelay ref={ref} relay={relay} renderer="dom" />
+      </TerminalPanel>
+    );
+    const view = render(panel(false));
+    expect(view.queryByRole('application', { hidden: true })).toBeNull();
+    view.rerender(panel(true));
+    const wrapper = view.getByRole('application');
+    await waitFor(() => expect(getOutputHandler()).toBeTruthy());
+    flushRaf();
+    const terminal = terminalMock.instances[0];
+    const observer = resizeObserverMock.instances.at(-1)!;
+    vi.mocked(relay.resize).mockClear();
+    terminalMock.nextFitSize = { cols: 2, rows: 1 };
+    observer.trigger(); // A fit already queued when the tab goes away.
+    view.rerender(panel(false));
+    expect(wrapper).not.toBeVisible();
+    expect(wrapper.closest('[inert]')).not.toBeNull();
+    flushRaf();
+    act(() => {
+      ref.current?.fit();
+      terminal.dataHandler?.('late input');
+    });
+    dictate('hidden');
+    expect(relay.sendInput).not.toHaveBeenCalled();
+    expect(relay.resize).not.toHaveBeenCalled();
+    expect([terminal.cols, terminal.rows]).toEqual([80, 24]);
+    expect(relay.disconnect).not.toHaveBeenCalled();
+    const ack = vi.fn();
+    act(() => getOutputHandler()?.('background output', ack));
+    expect(terminal.writes[0]?.data).toBe('background output');
+    terminal.writes[0].callback?.();
+    expect(ack).toHaveBeenCalledOnce();
+
+    terminalMock.nextFitSize = { cols: 112, rows: 36 };
+    view.rerender(panel(true));
+    flushRaf();
+    expect(view.getByRole('application')).toBe(wrapper);
+    expect(wrapper.closest('[inert]')).toBeNull();
+    expect(terminalMock.instances).toHaveLength(1);
+    expect(terminal.disposed).toBe(false);
+    expect(relay.resize).toHaveBeenLastCalledWith(112, 36);
+  });
+
+  it('hands a live drawer the keyboard on reveal and returns it on close', async () => {
+    const { relay } = createRelay();
+    const fixture = (open: boolean) => (
+      <>
+        <input aria-label="Editor" />
+        <TerminalDrawer isOpen={open} onClose={() => {}}>
+          <TerminalPanel active><TerminalRelay relay={relay} renderer="dom" /></TerminalPanel>
+        </TerminalDrawer>
+      </>
+    );
+    const view = render(fixture(true));
+    await waitFor(() => expect(view.getByRole('textbox', { name: '' })).toHaveFocus());
+    const terminal = document.activeElement;
+    view.rerender(fixture(false));
+    const editor = view.getByLabelText('Editor');
+    editor.focus();
+    view.rerender(fixture(true));
+    expect(terminal).toHaveFocus();
+    view.rerender(fixture(false));
+    expect(editor).toHaveFocus();
+    expect(terminalMock.instances).toHaveLength(1);
+  });
+
+  it.each(['drawer', 'body', 'elsewhere'])('restores drawer focus only when appropriate (focus on %s)', (target) => {
+    const fixture = (open: boolean) => (
+      <>
+        <input aria-label="Editor" />
+        <input aria-label="Search" />
+        <TerminalDrawer isOpen={open} onClose={() => {}}>
+          <input aria-label="Shell" />
+        </TerminalDrawer>
+      </>
+    );
+    const view = render(fixture(false));
+    const editor = view.getByLabelText('Editor');
+    const search = view.getByLabelText('Search');
+    editor.focus();
+    view.rerender(fixture(true));
+    const shell = view.getByLabelText('Shell');
+    expect(shell.closest('[inert]')).toBeNull();
+    shell.focus();
+    if (target === 'body') shell.blur();
+    if (target === 'elsewhere') search.focus();
+    view.rerender(fixture(false));
+    expect(shell.closest('[inert]')).not.toBeNull();
+    expect(target === 'elsewhere' ? search : editor).toHaveFocus();
+  });
+
+  it('routes global dictation and submit to the focused terminal only', async () => {
+    const left = createRelay().relay;
+    const right = createRelay().relay;
+    const split = (both: boolean) => (
+      <>
+        <TerminalRelay relay={left} renderer="dom" ariaLabel="Left" />
+        {both && <TerminalRelay relay={right} renderer="dom" ariaLabel="Right" />}
+      </>
+    );
+    const view = render(split(false));
+    await waitFor(() => expect(terminalMock.instances).toHaveLength(1));
+    view.rerender(split(true));
+    await waitFor(() => expect(terminalMock.instances).toHaveLength(2));
+    fireEvent.click(view.getByRole('application', { name: 'Right' }));
+    dictate('right');
+    fireEvent.click(view.getByRole('application', { name: 'Left' }));
+    dictate('left');
+    expect(vi.mocked(left.sendInput).mock.calls).toEqual([['left'], ['\r']]);
+    expect(vi.mocked(right.sendInput).mock.calls).toEqual([['right'], ['\r']]);
+  });
+
+  it('discards queued dictation and submit when hidden before connection', async () => {
+    const { relay } = createRelay({ status: 'disconnected', sessionId: null });
+    const panel = (active: boolean, status: TerminalRelayHandle['status']) => (
+      <TerminalPanel active={active}>
+        <TerminalRelay relay={{ ...relay, status }} renderer="dom" quiet />
+      </TerminalPanel>
+    );
+    const view = render(panel(true, 'disconnected'));
+    await waitFor(() => expect(terminalMock.instances).toHaveLength(1));
+    dictate('late');
+    expect(relay.connect).toHaveBeenCalled();
+    view.rerender(panel(false, 'connecting'));
+    view.rerender(panel(true, 'connecting'));
+    view.rerender(panel(true, 'connected'));
+    flushRaf();
+    expect(relay.sendInput).not.toHaveBeenCalled();
+  });
+
+  it('requires explicit start after restoring an ended shell even in quiet mode', async () => {
+    const { relay } = createRelay({ status: 'disconnected', sessionId: null, ended: true });
+    const view = render(<TerminalRelay relay={relay} renderer="dom" quiet />);
+    await waitFor(() => expect(terminalMock.instances).toHaveLength(1));
+    dictate('must not start');
+    expect(relay.connect).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole('button', { name: 'Start new shell' }));
+    expect(relay.connect).toHaveBeenCalledOnce();
+    view.rerender(<TerminalRelay relay={{ ...relay, ended: false, status: 'connected' }} renderer="dom" quiet />);
+    expect(relay.sendInput).not.toHaveBeenCalled();
+  });
 });
 
 describe('TerminalRelay', () => {

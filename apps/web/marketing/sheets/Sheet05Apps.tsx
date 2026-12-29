@@ -15,13 +15,13 @@ export const APPS: AppCardData[] = [
   },
   {
     id: 'scout',
-    name: 'OpenScout',
+    name: 'Scout',
     tag: 'macos · web',
-    lede: 'Agents, software, and people, working together.',
-    body: 'Open-source software for putting agents to work. Every agent runs on one core runtime and connects through the OpenScout platform.',
+    lede: 'A workspace for coding agents.',
+    body: 'Follow several sessions at once. Keep a terminal beside the conversation, inspect a page, and pick up where you left off.',
     accent: 'oklch(0.92 0.02 85)',
     icon: '/marketing/apps/scout.png',
-    source: 'https://github.com/arach/scout',
+    source: 'https://github.com/openscout-app/scout',
     href: 'https://openscout.app',
   },
   {

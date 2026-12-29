@@ -1,5 +1,7 @@
 'use client';
 
+export { TerminalPanel } from './components/TerminalPanel';
+export { terminalFocusAction } from './components/terminalFocus';
 export { HUDSON_TERMINAL_CLIENT_CAPABILITIES, useTerminalRelay } from './hooks/useTerminalRelay';
 export type {
   RelayStatus,
@@ -18,6 +20,7 @@ export type {
   TerminalRelayOutputHandler,
   TerminalRelayServerMessage,
   TerminalResizeMessage,
+  TerminalSessionCloseMessage,
   TerminalSessionDetachedMessage,
   TerminalSessionErrorMessage,
   TerminalSessionExitMessage,

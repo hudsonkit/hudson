@@ -26,13 +26,22 @@ import {
   type HudsonBrowserEvent,
   type HudsonBrowserRect,
   type HudsonDevToolsMode,
+  type HudsonElementPick,
   type HudsonGrabKind,
   type HudsonGrabResult,
   type HudsonGuestState,
 } from 'hudsonkit/bridge-protocol';
 import type { HudsonBridge } from './bridge';
-import { clearMarkerScript, GRAB_CANCEL_SCRIPT, GRAB_WORLD_ID, grabScript, reactInfoScript } from './grab-script';
-import { clampGrabPayload } from './grab';
+import {
+  cancelElementPickScript,
+  clearMarkerScript,
+  elementPickScript,
+  GRAB_CANCEL_SCRIPT,
+  GRAB_WORLD_ID,
+  grabScript,
+  reactInfoScript,
+} from './grab-script';
+import { clampElementPick, clampGrabPayload } from './grab';
 import { createBrowserPipController, type BrowserPipControllerOptions } from './browser-pip';
 import { BROWSER_TAB_APP_ID, DEFAULT_BROWSER_PARTITION } from './browser-defaults';
 import { allGuests, findGuest, guestRegistryFor, isWebUrl, onGuestAttached, type HudsonGuestAttached } from './guests';
@@ -70,7 +79,10 @@ export interface HudsonBrowser {
   /** Browser guests in every window. */
   guests(): HudsonGuestState[];
   capture(guestId: number, rect?: HudsonBrowserRect): Promise<HudsonBrowserCapture>;
+  /** Pick a single element without collecting page markup, React details or an image. */
+  pickElement(guestId: number): Promise<HudsonElementPick | null>;
   grab(guestId: number, kind?: HudsonGrabKind, capture?: boolean): Promise<HudsonGrabResult>;
+  /** Cancel a pickElement or grab request. */
   cancelGrab(guestId: number): void;
   /** Take the guest's debugger for `driver`. Throws if someone else holds it. */
   attachDebugger(guestId: number, driver: string, options?: { pip?: boolean; note?: string }): HudsonDebuggerLease;
@@ -119,7 +131,7 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
   const appId = options.appId ?? BROWSER_TAB_APP_ID;
   const maxBytes = options.maxCaptureBytes ?? DEFAULT_MAX_CAPTURE;
   const owners = new Map<number, Owner>();
-  const grabbing = new Set<number>();
+  const grabbing = new Map<number, () => void>();
 
   const isBrowser = (guest: { state: Readonly<HudsonGuestState> } | undefined) => !!guest && partitions(guest.state.partition);
 
@@ -161,14 +173,79 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
     }
   }
 
+  // One picker per guest. Settle in main even if the outgoing document's
+  // script never answers. A late answer cannot disarm its replacement.
+  function runGrab<T>(
+    { contents, host, state }: HudsonGuestAttached,
+    cancelCode: string | null,
+    run: (active: () => boolean) => Promise<T | null>,
+  ): Promise<T | null> {
+    const guestId = contents.id;
+    cancelGrab(guestId);
+    return new Promise((resolve, reject) => {
+      const active = () => grabbing.get(guestId) === cancel;
+      function cleanup() {
+        if (!active()) return;
+        grabbing.delete(guestId);
+        contents.off('did-start-navigation', navigating);
+        contents.off('did-navigate', cancel);
+        for (const page of [contents, host]) {
+          page.off('destroyed', cancel);
+          page.off('render-process-gone', cancel);
+        }
+      }
+      function navigating(details: { isMainFrame?: boolean }, _url: string, _inPlace: boolean, main: boolean) {
+        if ((details.isMainFrame ?? main) !== false) cancel();
+      }
+      function cancel() {
+        if (!active()) return;
+        cleanup();
+        resolve(null);
+        if (cancelCode && !contents.isDestroyed() && !state.crashed) {
+          void contents.executeJavaScriptInIsolatedWorld(GRAB_WORLD_ID, [{ code: cancelCode }], false).catch(() => {});
+        }
+      }
+      grabbing.set(guestId, cancel);
+      contents.on('did-start-navigation', navigating);
+      contents.once('did-navigate', cancel);
+      for (const page of [contents, host]) {
+        page.once('destroyed', cancel);
+        page.once('render-process-gone', cancel);
+      }
+      run(active).then(
+        (result) => {
+          cleanup();
+          resolve(result);
+        },
+        (error) => {
+          cleanup();
+          reject(error);
+        },
+      );
+    });
+  }
+
+  async function pickElement(guestId: number): Promise<HudsonElementPick | null> {
+    const guest = browserGuest(guestId);
+    const contents = guest.contents;
+    const requestId = randomUUID();
+    return runGrab(guest, cancelElementPickScript(requestId), async (active) => {
+      const url = contents.getURL();
+      if (!isWebUrl(url) || guest.state.crashed || guest.state.loading || !guest.state.visible) return null;
+      contents.focus();
+      const raw = await contents.executeJavaScriptInIsolatedWorld(GRAB_WORLD_ID, [{ code: elementPickScript(requestId) }], true);
+      if (!active() || !guest.state.visible || findGuest(guestId)?.contents !== contents || contents.getURL() !== url) return null;
+      return clampElementPick(raw, url);
+    });
+  }
+
   async function grab(guestId: number, kind: HudsonGrabKind = 'element', withCapture = true): Promise<HudsonGrabResult> {
     const guest = browserGuest(guestId);
     const contents = guest.contents;
-    if (grabbing.has(guestId)) cancelGrab(guestId);
-    grabbing.add(guestId);
-    try {
+    return runGrab(guest, kind === 'page' ? null : GRAB_CANCEL_SCRIPT, async (active) => {
       if (kind === 'page') {
         const raw = await contents.executeJavaScriptInIsolatedWorld(GRAB_WORLD_ID, [{ code: PAGE_SCRIPT }], false);
+        if (!active()) return null;
         const payload = clampGrabPayload(raw);
         if (!payload) return null;
         return { kind, payload: { ...payload, capture: withCapture ? await capture(guestId) : null } };
@@ -177,7 +254,7 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
       // Bring the page forward, so Escape and clicks reach the picker.
       contents.focus();
       const raw = await contents.executeJavaScriptInIsolatedWorld(GRAB_WORLD_ID, [{ code: grabScript(kind, marker, options.accent) }], true);
-      if (!raw) return null;
+      if (!active() || !raw) return null;
       let react: unknown = null;
       try {
         react = await contents.executeJavaScript(reactInfoScript(marker), false);
@@ -185,23 +262,20 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
         void contents.executeJavaScript(clearMarkerScript(marker), false).catch(() => {});
       }
       const payload = clampGrabPayload(raw, react);
-      if (!payload) return null;
+      if (!active() || !payload) return null;
       let shot: HudsonBrowserCapture | null = null;
       if (withCapture && payload.target.rect.width >= 1 && payload.target.rect.height >= 1) {
         // Let the page repaint without the picker's overlay first.
         await new Promise((done) => setTimeout(done, 60));
+        if (!active()) return null;
         shot = await capture(guestId, payload.target.rect).catch(() => null);
       }
       return { kind, payload: { ...payload, capture: shot } };
-    } finally {
-      grabbing.delete(guestId);
-    }
+    });
   }
 
   function cancelGrab(guestId: number): void {
-    const guest = findGuest(guestId);
-    if (!guest) return;
-    void guest.contents.executeJavaScriptInIsolatedWorld(GRAB_WORLD_ID, [{ code: GRAB_CANCEL_SCRIPT }], false).catch(() => {});
+    grabbing.get(guestId)?.();
   }
 
   function attachDebugger(guestId: number, driverName: string, attachOpts?: { pip?: boolean; note?: string }): HudsonDebuggerLease {
@@ -442,6 +516,8 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
     switch (req.op) {
       case 'capture':
         return capture(own(req.guestId), req.rect as HudsonBrowserRect | undefined);
+      case 'element.pick':
+        return pickElement(own(req.guestId));
       case 'grab': {
         const kind = req.kind === 'region' || req.kind === 'page' ? req.kind : 'element';
         return grab(own(req.guestId), kind, req.capture !== false);
@@ -484,6 +560,7 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
   installed = {
     guests,
     capture,
+    pickElement,
     grab,
     cancelGrab,
     attachDebugger,
@@ -498,6 +575,7 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
     toggleDevTools,
     open,
     dispose() {
+      for (const cancel of grabbing.values()) cancel();
       pip.dispose();
       stopContextAttach();
       for (const cleanup of [...contextCleanups]) cleanup();

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlatformProvider, WEB_ADAPTER, type PlatformAdapter, type PlatformChannelBridge } from 'hudsonkit/context';
 import { TabArea } from 'hudsonkit/workspace';
@@ -152,6 +152,74 @@ describe('BrowserView', () => {
   });
 });
 
+describe('BrowserView element picker', () => {
+  const pick = {
+    page: { url: payload.page.url },
+    target: { tagName: 'button', selector: '#save', role: 'button', accessibleName: 'Save', rect: payload.target.rect },
+  };
+
+  async function mountPicker(ui: React.ReactElement, response = Promise.resolve(pick)) {
+    withWebviewTag();
+    const base = hostChannels(['hudson.browser', 'hudson.guests']);
+    const request = vi.fn(async (body?: unknown) => {
+      const { op, kind } = body as { op: string; kind?: string };
+      if (op === 'element.pick') return response;
+      if (op === 'grab') return { kind, payload };
+      return op === 'drivers' ? [] : null;
+    });
+    const channels = {
+      ...base,
+      channel: (name: string) => name === 'hudson.browser' ? { ...base.channel(name), request } : base.channel(name),
+    };
+    const { container, unmount } = renderWith({ ...WEB_ADAPTER, channels }, ui);
+    await waitFor(() => expect(container.querySelector('webview')).toBeTruthy());
+    fireEvent(container.querySelector('webview')!, new Event('dom-ready'));
+    return { request, unmount };
+  }
+  const button = (name: string) => screen.getByRole('button', { name });
+
+  it('prefers the lightweight picker for elements and keeps rich captures for other buttons', async () => {
+    const onElementPick = vi.fn();
+    const onGrab = vi.fn();
+    const { request } = await mountPicker(
+      <BrowserView url={pick.page.url} partition="persist:hudson-browser" onElementPick={onElementPick} onGrab={onGrab} />,
+    );
+    fireEvent.click(button('Pick an element'));
+    await waitFor(() => expect(onElementPick).toHaveBeenCalledWith(pick));
+    expect(request).toHaveBeenCalledWith({ op: 'element.pick', guestId: 7 });
+    expect(onGrab).not.toHaveBeenCalled();
+    fireEvent.click(button('Capture an area'));
+    await waitFor(() => expect(onGrab).toHaveBeenCalledWith({ kind: 'region', payload }));
+  });
+
+  it('keeps rich element grabs for onGrab-only callers', async () => {
+    const onGrab = vi.fn();
+    await mountPicker(<BrowserView url={pick.page.url} partition="persist:hudson-browser" onGrab={onGrab} />);
+    fireEvent.click(button('Pick an element'));
+    await waitFor(() => expect(onGrab).toHaveBeenCalledWith({ kind: 'element', payload }));
+  });
+
+  it('offers only the element button for narrow picks and drops responses after cancel or unmount', async () => {
+    const onElementPick = vi.fn();
+    let answer!: (value: typeof pick) => void;
+    const response = new Promise<typeof pick>((resolve) => { answer = resolve; });
+    const { request, unmount } = await mountPicker(
+      <BrowserView url={pick.page.url} partition="persist:hudson-browser" onElementPick={onElementPick} />,
+      response,
+    );
+    expect(screen.queryByRole('button', { name: /Capture (an area|the page)/ })).toBeNull();
+    fireEvent.click(button('Pick an element'));
+    fireEvent.click(button('Cancel pick'));
+    expect(request).toHaveBeenLastCalledWith({ op: 'grab.cancel', guestId: 7 });
+    fireEvent.click(button('Pick an element'));
+    expect(request).toHaveBeenLastCalledWith({ op: 'element.pick', guestId: 7 });
+    unmount();
+    expect(request).toHaveBeenLastCalledWith({ op: 'grab.cancel', guestId: 7 });
+    await act(async () => { answer(pick); });
+    expect(onElementPick).not.toHaveBeenCalled();
+  });
+});
+
 describe('BrowserView setup errors', () => {
   const view = <BrowserView url="https://example.com" partition="persist:hudson-browser" />;
 
@@ -282,6 +350,107 @@ describe('browserTabApp', () => {
     expect(app.tab?.migrateParams?.({ url: 'file:///etc/passwd' }, 1)).toBeNull();
     expect(readBrowserTabParams(null)).toBeNull();
     expect(browserTabApp({ id: 'scout-browser' }).id).toBe('scout-browser');
+  });
+
+  it('only reopens explicit web destinations without credentials', () => {
+    for (const url of ['https://', 'http:///path', 'https://host:99999', 'https://bad\nhost', 'https://user:pass@host/', 'https://\\host', 'localhost:5173']) {
+      expect(readBrowserTabParams({ url })).toBeNull();
+    }
+    for (const url of ['http://localhost:5173/work?panel=main#draft', 'https://example.org/a%20b']) {
+      expect(readBrowserTabParams({ url })).toEqual({ url });
+    }
+  });
+
+  it('routes a native browser command only to the active split', async () => {
+    withWebviewTag();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 960, 640));
+    const listeners = new Set<(command: string) => void>();
+    const commands = {
+      subscribe(callback: (command: string) => void) {
+        listeners.add(callback);
+        return () => { listeners.delete(callback); };
+      },
+    };
+    const app = browserTabApp();
+    const { container } = renderWith(
+      { ...WEB_ADAPTER, commands, channels: hostChannels(['hudson.browser', 'hudson.guests']) },
+      <TabArea apps={[app]} initialTabs={[
+        { appId: app.id, params: { url: 'https://one.test/' } },
+        { appId: app.id, params: { url: 'https://two.test/' }, placement: 'right' },
+      ]} />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[role=tabpanel]:not([hidden]) webview')).toHaveLength(2));
+    const second = screen.getAllByLabelText('Address')[1]!;
+    act(() => second.focus());
+    act(() => { for (const send of listeners) send('browser.find'); });
+    expect(screen.getByRole('search').closest('[data-tab-panel]')).toBe(second.closest('[data-tab-panel]'));
+  });
+
+  it.each(['command-palette', 'settings'])('resumes an address edit on %s dismissal and discards it on ordinary blur', async (dialog) => {
+    withWebviewTag();
+    renderWith(
+      { ...WEB_ADAPTER, channels: hostChannels(['hudson.browser', 'hudson.guests']) },
+      <>
+        <input aria-label="Command" {...{ ['data-hudson-' + dialog]: '' }} />
+        <input aria-label="Elsewhere" />
+        <BrowserView url="https://example.com/" partition="persist:hudson-browser" />
+      </>,
+    );
+    const address = await screen.findByLabelText<HTMLInputElement>('Address');
+    act(() => address.focus());
+    fireEvent.change(address, { target: { value: 'partial draft' } });
+    address.setSelectionRange(1, 5, 'backward');
+    act(() => screen.getByLabelText('Command').focus());
+    expect(address.value).toBe('example.com');
+    address.dataset.hudsonReturningFocus = '';
+    act(() => address.focus());
+    delete address.dataset.hudsonReturningFocus;
+    expect(address.value).toBe('partial draft');
+    expect([address.selectionStart, address.selectionEnd, address.selectionDirection]).toEqual([1, 5, 'backward']);
+    act(() => screen.getByLabelText('Elsewhere').focus());
+    act(() => address.focus());
+    expect(address.value).toBe('https://example.com/');
+  });
+
+  it('only offers a ready page as a tab command target', async () => {
+    withWebviewTag();
+    const { container } = renderWith(
+      { ...WEB_ADAPTER, channels: hostChannels(['hudson.browser', 'hudson.guests']) },
+      <BrowserView url="https://example.com/" partition="persist:hudson-browser" />,
+    );
+    await screen.findByLabelText('Address');
+    const page = container.querySelector('webview')!;
+    expect(page.hasAttribute('data-hudson-command-focus')).toBe(false);
+    fireEvent(page, new Event('dom-ready'));
+    expect(page.hasAttribute('data-hudson-command-focus')).toBe(true);
+    fireEvent(page, new Event('did-start-loading'));
+    expect(page.hasAttribute('data-hudson-command-focus')).toBe(false);
+    fireEvent(page, new Event('did-stop-loading'));
+    expect(page.hasAttribute('data-hudson-command-focus')).toBe(true);
+    fireEvent(page, Object.assign(new Event('did-fail-load'), { isMainFrame: true, errorCode: -1 }));
+    expect(page.hasAttribute('data-hudson-command-focus')).toBe(false);
+  });
+
+  it('leaves search focused if the user moved there while the guest policy was loading', async () => {
+    withWebviewTag();
+    const channels = hostChannels(['hudson.browser', 'hudson.guests']);
+    let resolve!: (served: boolean) => void;
+    const pending = new Promise<boolean>(done => { resolve = done; });
+    const { container } = renderWith(
+      { ...WEB_ADAPTER, channels: { ...channels, has: () => pending } },
+      <>
+        <input aria-label="Search" />
+        <BrowserView url="https://example.com/" partition="persist:hudson-browser" />
+      </>,
+    );
+    const placeholder = container.querySelector<HTMLElement>('[data-hudson-restore-focus]')!;
+    placeholder.focus();
+    expect(document.activeElement).toBe(placeholder);
+    const search = screen.getByLabelText('Search');
+    search.focus();
+    await act(async () => resolve(true));
+    await screen.findByLabelText('Address');
+    expect(document.activeElement).toBe(search);
   });
 
   it('shows its page in a TabArea, with the partition and live options it was given', async () => {

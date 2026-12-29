@@ -11,6 +11,7 @@ export default defineConfig({
     // must share it, as they do in an app.
     dedupe: ['react', 'react-dom'],
     alias: [
+      { find: 'hudsonkit/browser', replacement: resolve(hudsonkit, 'browser.ts') },
       { find: 'hudsonkit/bridge-protocol', replacement: resolve(hudsonkit, 'platform/bridgeProtocol.ts') },
       { find: 'hudsonkit/workspace', replacement: resolve(hudsonkit, 'workspace.ts') },
       { find: 'hudsonkit/context', replacement: resolve(hudsonkit, 'context.ts') },

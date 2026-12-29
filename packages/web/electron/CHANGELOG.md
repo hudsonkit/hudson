@@ -6,10 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-29
+
+- Build from source alongside HudsonKit 0.7.1 for the new workspace channels.
+- Move tabs across windows and recover detached windows after a restart.
+- Route workspace commands and shortcuts through the native menu.
+- Pick an element in a browser tab and control floating preview windows.
+- Share address and capture helpers with `hudsonkit/browser`. The adapter
+  continues to export them for existing desktop apps.
+
 ## [0.1.0] - 2026-12-07
 
-The first published version, released with `hudsonkit` 0.7.0. Until now the package was `private`, and apps
-used it from a Hudson checkout.
+The first source version paired with `hudsonkit` 0.7.0.
 
 ### Entries
 

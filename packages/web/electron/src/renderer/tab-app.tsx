@@ -8,7 +8,7 @@ import type { ReactNode } from 'react';
 import type { HudsonApp } from 'hudsonkit';
 import { useTab } from 'hudsonkit/context';
 import { BROWSER_TAB_APP_ID, DEFAULT_BROWSER_PARTITION } from '../browser-defaults';
-import { displayAddress } from './address';
+import { displayAddress } from 'hudsonkit/browser';
 import { BrowserView, type BrowserViewProps } from './BrowserView';
 
 /** What a browser tab passes through to its BrowserView. */
@@ -18,6 +18,7 @@ export type BrowserTabViewOptions = Pick<
   | 'suggestions'
   | 'onNavigate'
   | 'onVisit'
+  | 'onElementPick'
   | 'onGrab'
   | 'onSendConsole'
   | 'actions'
@@ -55,7 +56,15 @@ export interface BrowserTabParams {
 /** The tab's URL, or null when the params don't hold an http(s) URL. */
 export function readBrowserTabParams(params: unknown): BrowserTabParams | null {
   const url = (params as { url?: unknown } | null | undefined)?.url;
-  return typeof url === 'string' && /^https?:\/\//i.test(url) ? { url } : null;
+  // Saved destinations must already be absolute. Avoid URL's repairs of
+  // missing hosts, backslashes and embedded whitespace on automatic reload.
+  if (typeof url !== 'string' || !/^https?:\/\/[^/?#]/i.test(url) || /[\\\s]/.test(url)) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname && !parsed.username && !parsed.password ? { url } : null;
+  } catch {
+    return null;
+  }
 }
 
 const PassThrough: HudsonApp['Provider'] = ({ children }) => <>{children}</>;

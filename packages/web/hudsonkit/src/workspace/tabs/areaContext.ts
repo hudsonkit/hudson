@@ -1,34 +1,41 @@
 'use client';
 
 // Internal UI state shared by the pieces of one TabArea. Not exported.
-import { createContext, useContext } from 'react';
+import { createContext, useContext, type DragEvent, type PointerEvent } from 'react';
 import type { ActivitySnapshot } from '../../types/activity';
+import type { TabDock } from '../../types/tabs';
 import type { TabsController } from './controller';
+import type { LayoutPlacement, SplitEdge } from './layout';
 
-export const TAB_DRAG_MIME = 'application/x-hudson-tab';
+export type DropCue =
+  | { kind: 'strip'; target: string; before: string | null }
+  | { kind: 'group'; target: string; edge: SplitEdge | 'center' }
+  | { kind: 'dock'; target: TabDock };
 
 export interface TabAreaUi {
   controller: TabsController;
   /** Register a group's content box; tab content is positioned over it. */
   registerBody(groupId: string, el: HTMLElement | null): void;
-  /** The tab being dragged, if any. */
+  /** The current drag identity, once its targets can render. */
   dragging: string | null;
-  setDragging(instanceId: string | null): void;
+  dropCue: DropCue | null;
+  showDropCue(cue: DropCue | null): void;
+  leaveDropCue(kind: DropCue['kind'], target: string): void;
+  startDrag(event: DragEvent<HTMLElement>, instanceId: string, groupId: string, previousFocus?: Element | null): void;
+  startWindowDrag(event: PointerEvent<HTMLElement>, instanceId: string, groupId: string): void;
+  draggedTab(event: DragEvent): Readonly<{ instanceId: string; mime: string }> | null;
+  dropTab(event: DragEvent, placement: LayoutPlacement | null, before?: string | null): void;
+  endDrag(event: DragEvent<HTMLElement>): void;
   /** One group at a time (phone width). */
   compact: boolean;
   activities: ReadonlyMap<string, ActivitySnapshot>;
   activityFor(instanceId: string): ActivitySnapshot | null;
   emptyState?: React.ReactNode;
 }
-
 export const TabAreaUiContext = createContext<TabAreaUi | null>(null);
 
 export function useTabAreaUi(): TabAreaUi {
   const ui = useContext(TabAreaUiContext);
   if (!ui) throw new Error('TabArea internals used outside a TabArea');
   return ui;
-}
-
-export function hasTabDrag(e: React.DragEvent): boolean {
-  return Array.from(e.dataTransfer.types).includes(TAB_DRAG_MIME);
 }

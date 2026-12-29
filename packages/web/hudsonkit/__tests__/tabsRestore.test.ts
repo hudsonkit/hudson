@@ -42,6 +42,67 @@ describe('restoreTabState', () => {
     expect(result.state).toEqual(state);
   });
 
+  it('restores nested panes, hidden dock selection and host data after a JSON round trip', () => {
+    const state: TabWorkspaceState = {
+      instances: [
+        { instanceId: 'doc', appId: 'notes' },
+        { instanceId: 'web', appId: 'browser', params: { url: 'https://example.org/path#title' } },
+        { instanceId: 'shell', appId: 'terminal', params: { sessionKey: 'existing' } },
+        { instanceId: 'extra', appId: 'notes' },
+        { instanceId: 'logs', appId: 'terminal', params: { sessionKey: 'hidden' } },
+      ],
+      layout: {
+        version: 1,
+        root: {
+          type: 'split', id: 'columns', direction: 'row', sizes: [0.63, 0.37],
+          children: [
+            { type: 'group', id: 'left', tabs: ['doc', 'web'], active: 'web' },
+            {
+              type: 'split', id: 'rows', direction: 'column', sizes: [0.4, 0.6],
+              children: [
+                { type: 'group', id: 'upper', tabs: ['extra'], active: 'extra' },
+                { type: 'group', id: 'lower', tabs: ['shell'], active: 'shell' },
+              ],
+            },
+          ],
+        },
+        docks: { bottom: { size: 0.25, visible: false, group: { type: 'group', id: 'output', tabs: ['logs'], active: 'logs' } } },
+        focusedGroup: 'lower',
+      },
+      recentlyClosed: [],
+      hostState: { sidebar: false },
+    };
+    const apps = registry(app('browser'), app('notes'), app('terminal'));
+    const result = restoreTabState(JSON.parse(JSON.stringify(state)), apps, ids());
+    expect(result.repaired).toBe(false);
+    expect(result.state).toEqual(state);
+    state.layout.focusedGroup = 'output';
+    const fixed = restoreTabState(state, apps, ids());
+    expect(fixed.state.layout.focusedGroup).toBe('left');
+    expect(fixed.state.layout.docks).toEqual(state.layout.docks);
+  });
+
+  it('keeps valid pane data when a title, tab id or size is malformed', () => {
+    const state = {
+      instances: [{ instanceId: 'a', appId: 'notes', title: { bad: true } }, { instanceId: 'b', appId: 'notes' }],
+      layout: {
+        version: 1, focusedGroup: 'g1',
+        root: {
+          type: 'split', id: 'split', direction: 'row', sizes: [null, null],
+          children: [
+            { type: 'group', id: 'g1', tabs: [{ toString: null }, 'a'], active: 'b' },
+            { type: 'group', id: 'g2', tabs: ['b'], active: 'a' },
+          ],
+        },
+      },
+    };
+    const result = restoreTabState(state, registry(app('notes')), ids());
+    expect(result.repaired).toBe(true);
+    expect(result.state.instances[0]).toEqual({ instanceId: 'a', appId: 'notes' });
+    expect(result.state.layout.root).toMatchObject({ sizes: [0.5, 0.5] });
+    expect(mainGroups(result.state.layout).map(g => g.active)).toEqual(['a', 'b']);
+  });
+
   it('keeps tabs of unknown apps as tombstones', () => {
     const state = saved(createLayout(ids('g'), ['a', 'b']), [
       { instanceId: 'a', appId: 'notes' },
@@ -111,6 +172,9 @@ describe('restoreTabState', () => {
       recentlyClosed: [
         { instance: { instanceId: 'a', appId: 'notes' }, from: { group: 'g1', index: 0 } }, // still open
         { instance: { instanceId: 'c', appId: 'notes' }, from: { group: 'g1', index: 1 } },
+        { instance: { instanceId: 'c', appId: 'notes' }, from: { group: 'g1', index: 0 } },
+        { instance: { instanceId: 'd', appId: 'notes' } },
+        { instance: { instanceId: 'e', appId: 'notes' }, from: { group: 'g2', index: 1, dock: 'gone' } },
         { garbage: true },
       ],
       hostState: { windowBounds: { x: 1 } },
@@ -248,7 +312,7 @@ describe('createTabSaver', () => {
   const state = (n: number) => saved(createLayout(() => `g${n}`), []);
 
   it('debounces to the latest state', () => {
-    const save = vi.fn(async (_key: unknown, _state: TabWorkspaceState) => {});
+    const save = vi.fn<(key: unknown, state: TabWorkspaceState) => Promise<void>>(async () => {});
     const saver = createTabSaver({ load: async () => null, save }, { workspaceId: 'w', windowId: 'm' }, 300);
     saver.schedule(state(1));
     vi.advanceTimersByTime(200);
@@ -260,7 +324,7 @@ describe('createTabSaver', () => {
     expect(save.mock.calls[0]![1]).toEqual(state(2));
   });
 
-  it('flush writes immediately, and dispose flushes then stops', () => {
+  it('flush starts the write immediately and dispose writes the final state in order', async () => {
     const save = vi.fn(async () => {});
     const saver = createTabSaver({ load: async () => null, save }, { workspaceId: 'w', windowId: 'm' });
     saver.schedule(state(1));
@@ -270,6 +334,8 @@ describe('createTabSaver', () => {
     expect(save).toHaveBeenCalledTimes(1);
     saver.schedule(state(2));
     saver.dispose();
+    expect(save).toHaveBeenCalledTimes(1);
+    await expect(saver.flush()).resolves.toBe(true);
     expect(save).toHaveBeenCalledTimes(2);
     saver.schedule(state(3));
     vi.advanceTimersByTime(1000);

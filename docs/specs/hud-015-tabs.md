@@ -299,7 +299,7 @@ interface OpenTabOptions {
     | 'beside'                    // after the requesting tab, in its group
     | 'right' | 'below'           // split the focused group
     | { dock: TabDock }
-    | { group: string }
+    | { group: string; index?: number }
     | { beside: string; split?: 'right' | 'below' }; // another tab's instanceId
   /** Open without focusing it, and without moving focus (⌘-click). */
   inactive?: boolean;
@@ -430,6 +430,9 @@ sleep policy, holds, web guests in Electron, and crash recovery.
 | `tabs.close` | ⌘W | Close the focused tab (asks first if it holds session work) |
 | `tabs.reopen` | ⌘⇧T | Reopen the last closed tab |
 | `tabs.next` / `tabs.previous` | ⌃⇥ / ⌃⇧⇥ | Cycle tabs |
+| `tabs.move-left` / `tabs.move-right` | — | Move the focused tab one slot in its strip |
+| `tabs.move-to-main` | — | Return a docked tab to the main area |
+| `tabs.move-to-right-dock` / `tabs.move-to-bottom-dock` | — | Move the focused tab into a dock and reveal it |
 | `tabs.split-right` / `tabs.split-below` | — | Move the focused tab to a new split |
 | `tabs.dock.right` / `tabs.dock.bottom` | — | Toggle a dock |
 | `tabs.select.N` | ⌘1–⌘9 | Select tab N, or group N if the app sets `selectTarget: 'group'` |
@@ -473,8 +476,15 @@ sleep policy, holds, web guests in Electron, and crash recovery.
 v1:
 
 - Click a tab to focus it. Middle-click or the close button closes it.
-- Drag a tab to reorder it in its strip, onto another group's strip, or into
-  a dock.
+- Drag a tab to an insertion line in its strip or another group's strip.
+  A pane center appends. The outer right and bottom targets open docks.
+  Escape cancels the drag. A drag starts with one live tab in a single tab area.
+- A move keeps the same instance and selects it at the destination. The
+  optional group index counts from zero after removing the moving tab.
+  If the source loses its active tab, select the left neighbour, then the
+  right. Moving a background tab preserves the source selection. A stale
+  group or peer, a same-slot drop and a lone tab splitting its own group
+  leave the layout and focus unchanged.
 - **Drop a tab on a group's edge to split there,** with a drop preview. The
   first draft deferred this; Linea uses it today through dockview, so leaving
   it out would be a regression for the first migration.
@@ -482,17 +492,39 @@ v1:
 - Many tabs: when a strip overflows, it scrolls and shows an overflow menu.
   `tabs.switch` searches all open tabs. Colliding titles show a `detail`
   label, such as Scout's host name.
-- Focus after close goes to the tab that was active before it in the same
-  group, else the neighbour, else the last focused group.
+- Closing the active tab selects its right neighbour in the group, then its
+  left neighbour if there is no tab on the right. Closing a background tab
+  preserves the selected ID. An empty group has no selection (section 4).
+- If the closed tab held keyboard focus in the strip, return focus to the
+  selected tab button. Leave focus in other controls, including editors.
 - Keyboard: the tab strip is a `tablist`. Arrow keys move between tabs, Enter
   focuses, Delete closes. Move and split are palette commands, so they work
   without a pointer.
 
+#### Moving across windows
+
+The host opts in to moving tabs between windows of a single workspace.
+A drop over a participating strip resolves to a stable insertion anchor.
+A drop on a pane or dock uses the receiver’s layout. A release outside
+the app opens a new window. Escape, a lost pointer, an unsupported app or a
+rejected destination leaves the original tab in place.
+
+`tabs.detach` opens a window for the active tab. `tabs.dock-back` returns it
+to its home group when available. Track the positions of other tabs still
+away so [return order](../../packages/web/hudsonkit/__tests__/fixtures/tab-windows.json)
+does not scramble the original strip. Close an emptied child window. A native
+close with tabs still open should first return those tabs to the owner.
+Keep the session and tab ID through the move. Assign keyboard focus to the
+destination. The move must skip explicit-close teardown.
+
+A shared native registry can reparent a view. Separate renderers require an
+app that opts in to transfer and can mount from serializable params or a
+session reference. The destination confirms import before the source
+releases its instance. See [Electron tab windows](../../packages/web/electron/README.md#tab-windows).
+
 v2:
 
 - Sleeping tabs (section 8).
-- Native hosts: drag a tab out into its own window (prior art: Talkie's
-  `ConsolePopoutManager.swift`).
 
 ### 11. Look
 

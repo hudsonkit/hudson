@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useLayoutEffect, useRef } from 'react';
 import { X, Maximize2, Minimize2, Terminal } from '../../icons';
+import { TerminalVisibility } from '../TerminalPanel';
 import { SHELL_THEME } from '../../lib/theme';
 import {
   HUDSON_TERMINAL_DRAWER_CONTENT_SELECTOR,
@@ -45,6 +46,23 @@ const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
 }) => {
   const draggingRef = useRef(false);
   const drawerRef = useRef<HTMLDivElement>(null);
+
+  const returnFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const drawer = drawerRef.current;
+    if (!drawer) return;
+    const doc = drawer.ownerDocument;
+    const owner = doc.activeElement;
+    if (isOpen) {
+      if (owner instanceof HTMLElement && !drawer.contains(owner)) returnFocus.current = owner;
+    } else {
+      const previous = returnFocus.current;
+      returnFocus.current = null;
+      if (previous?.isConnected && (owner === doc.body || drawer.contains(owner))) {
+        previous.focus({ preventScroll: true });
+      }
+    }
+  }, [isOpen]);
 
   const handleGripMouseDown = useCallback((e: React.MouseEvent) => {
     if (!onHeightChange) return;
@@ -90,6 +108,14 @@ const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
   return (
     <div
       ref={drawerRef}
+      inert={!isOpen}
+      aria-hidden={!isOpen}
+      onFocusCapture={(event) => {
+        const previous = event.relatedTarget;
+        if (previous instanceof HTMLElement && !event.currentTarget.contains(previous)) {
+          returnFocus.current = previous;
+        }
+      }}
       // Inherit the host's resolved chrome tokens. Reapplying the template here
       // wraps host color aliases (e.g. Scout's --border) in oklch() a second time.
       data-hudson-terminal-drawer="true"
@@ -149,7 +175,7 @@ const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
           data-hudson-terminal-drawer-content="true"
           className="flex-1 relative overflow-hidden flex flex-col bg-transparent"
         >
-          {children}
+          <TerminalVisibility.Provider value={isOpen}>{children}</TerminalVisibility.Provider>
           {contentOverlay && (
             <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center px-4">
               <div className="pointer-events-auto">

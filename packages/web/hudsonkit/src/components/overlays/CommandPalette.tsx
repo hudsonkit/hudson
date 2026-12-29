@@ -3,10 +3,13 @@
 import React, { useState, useEffect, useId, useRef } from 'react';
 import { Search, CornerDownLeft } from '../../icons';
 import { HObservabilityDefault } from '../../observability';
+import { matchesCommandQuery, moveCommandSelection } from './commandSearch';
 import type { FeatureFlagGate } from '../../flags/types';
 
 export interface CommandOption {
   id: string;
+  /** Change when the same command would act on a different object. */
+  targetId?: string;
   label: string;
   action: () => void;
   shortcut?: string;
@@ -16,7 +19,8 @@ export interface CommandOption {
 
 interface CommandPaletteProps {
   isOpen: boolean;
-  onClose: () => void;
+  onClose: (executed?: CommandOption) => void;
+  mode?: 'commands' | 'tabs';
   commands: CommandOption[];
   /** Drive the search field from outside (a walkthrough or agent typing). */
   query?: string;
@@ -30,41 +34,62 @@ const focusRingStyle = {
   '--tw-ring-color': 'color-mix(in srgb, var(--hud-accent, currentColor) 34%, transparent)',
 } as React.CSSProperties;
 
-const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, commands, query: drivenQuery }) => {
-  const [query, setQuery] = useState('');
-  const [selectedIndex, setSelectedIndex] = useState(0);
+const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, ...props }) =>
+  isOpen ? <OpenPalette key={props.mode} {...props} /> : null;
+
+// Shells can merge commands from multiple apps. Disambiguate identical IDs
+// before filtering, so arrows, hover and Enter all address the same row.
+function commandRows(commands: CommandOption[]) {
+  const counts = new Map<string, number>();
+  for (const { id } of commands) counts.set(id, (counts.get(id) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return commands.map((cmd) => {
+    if (counts.get(cmd.id) === 1) return { cmd, key: JSON.stringify([cmd.id, cmd.targetId]) };
+    const name = JSON.stringify([cmd.id, cmd.targetId, cmd.label]);
+    const occurrence = seen.get(name) ?? 0;
+    seen.set(name, occurrence + 1);
+    return { cmd, key: name + ':' + occurrence };
+  });
+}
+
+function OpenPalette({ onClose, commands, query: drivenQuery, mode }: Omit<CommandPaletteProps, 'isOpen'>) {
+  const tabs = mode === 'tabs';
+  const title = tabs ? 'Search tabs' : 'Command palette';
+  const [query, setQuery] = useState(drivenQuery ?? '');
+  const rows = commandRows(commands);
+  const filteredCommands = rows.filter(({ cmd }) => matchesCommandQuery(cmd.label, query));
+  // Live tabs can move, change title or close. Never execute a different
+  // command just because it now occupies the highlighted row.
+  const [selectedKey, setSelectedKey] = useState<string | undefined>(filteredCommands[0]?.key);
+  const selectedIndex = filteredCommands.findIndex(row => row.key === selectedKey);
   const paletteId = useId();
   const listboxId = `${paletteId}-listbox`;
   const inputRef = useRef<HTMLInputElement>(null);
   const paletteRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<HTMLDivElement>(null);
 
-  const filteredCommands = commands.filter(cmd =>
-    cmd.label.toLowerCase().includes(query.toLowerCase())
-  );
+  const openingCount = useRef(commands.length);
+  useEffect(() => {
+    HObservabilityDefault.logger.info('hudson.command_palette.open', {
+      category: 'command',
+      data: { commandCount: openingCount.current },
+    });
+    inputRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const changeQuery = (value: string) => {
+    setQuery(value);
+    setSelectedKey(rows.find(({ cmd }) => matchesCommandQuery(cmd.label, value))?.key);
+  };
+  const [lastDrivenQuery, setLastDrivenQuery] = useState(drivenQuery);
+  if (drivenQuery !== lastDrivenQuery) {
+    setLastDrivenQuery(drivenQuery);
+    if (drivenQuery !== undefined) changeQuery(drivenQuery);
+  }
 
   useEffect(() => {
-    if (isOpen) {
-      HObservabilityDefault.logger.info('hudson.command_palette.open', {
-        category: 'command',
-        data: { commandCount: commands.length },
-      });
-      inputRef.current?.focus({ preventScroll: true });
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot reset of query/selection in reaction to the palette opening (isOpen dep), not a per-render cascade
-      setQuery('');
-      setSelectedIndex(0);
-    }
-  }, [commands.length, isOpen]);
-
-  // eslint-disable-next-line react-hooks/set-state-in-effect -- mirrors a driven query into the field; runs only when the driver changes it
-  useEffect(() => { if (isOpen && drivenQuery !== undefined) setQuery(drivenQuery); }, [drivenQuery, isOpen]);
-
-  // eslint-disable-next-line react-hooks/set-state-in-effect -- resets the highlighted row when the query changes; a bounded reaction to a single dep, not a cascade
-  useEffect(() => { setSelectedIndex(0); }, [query]);
-
-  useEffect(() => {
-    selectedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [selectedIndex]);
+    selectedRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [selectedIndex, query]);
 
   const executeCommand = (cmd: CommandOption, source: 'keyboard' | 'pointer') => {
     const span = HObservabilityDefault.trace.start('hudson.command.execute', {
@@ -80,7 +105,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, comman
     try {
       cmd.action();
       span.end();
-      onClose();
+      onClose(cmd);
     } catch (error) {
       span.error(error);
       throw error;
@@ -88,16 +113,21 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, comman
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && filteredCommands.length === 0) {
-      e.preventDefault();
-      return;
+    if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229 ||
+        e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (!['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      const from = selectedIndex < 0 ? (delta > 0 ? filteredCommands.length - 1 : 0) : selectedIndex;
+      const index = moveCommandSelection(filteredCommands.length, from, delta);
+      setSelectedKey(filteredCommands[index]?.key);
+    } else if (!e.repeat) {
+      if (e.key === 'Escape') onClose();
+      else if (filteredCommands[selectedIndex]) executeCommand(filteredCommands[selectedIndex].cmd, 'keyboard');
     }
-    if (e.key === 'ArrowDown') { e.preventDefault(); setSelectedIndex(prev => (prev + 1) % filteredCommands.length); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setSelectedIndex(prev => (prev - 1 + filteredCommands.length) % filteredCommands.length); }
-    else if (e.key === 'Enter') { e.preventDefault(); if (filteredCommands[selectedIndex]) { executeCommand(filteredCommands[selectedIndex], 'keyboard'); } }
-    else if (e.key === 'Escape') { onClose(); }
   };
-
 
   const handleDialogKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Tab') return;
@@ -132,15 +162,14 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, comman
     ? `${paletteId}-option-${selectedIndex}`
     : undefined;
 
-  if (!isOpen) return null;
-
   return (
-    <div className="fixed inset-0 z-[100] flex items-start justify-center pt-[15vh] bg-background/45 backdrop-blur-[2px] pointer-events-auto" onClick={onClose}>
+    <div className="fixed inset-0 z-[100] flex items-start justify-center pt-[15vh] bg-background/45 backdrop-blur-[2px] pointer-events-auto" onClick={() => onClose()}>
       <div
         ref={paletteRef}
+        data-hudson-command-palette=""
         role="dialog"
         aria-modal="true"
-        aria-label="Command palette"
+        aria-label={title}
         className="w-[640px] max-w-[90vw] bg-popover border shadow-2xl rounded-lg overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-100"
         style={chromeBorderStyle}
         onClick={e => e.stopPropagation()}
@@ -156,9 +185,10 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, comman
             ref={inputRef}
             className="flex-1 bg-transparent border-none outline-none text-popover-foreground placeholder:text-muted-foreground font-mono text-[12px] font-normal"
             style={{ boxShadow: 'none' }}
-            placeholder="Type a command or search"
+            aria-label={title}
+            placeholder={tabs ? 'Search open tabs' : 'Type a command or search'}
             value={query}
-            onChange={e => setQuery(e.target.value)}
+            onChange={e => changeQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             role="combobox"
             aria-expanded="true"
@@ -172,13 +202,13 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, comman
 
         {/* Results */}
         <div className="max-h-[300px] overflow-y-auto py-2 relative">
-          <div id={listboxId} role="listbox" aria-label="Command results" className="pb-2">
+          <div id={listboxId} role="listbox" aria-label={tabs ? 'Tab results' : 'Command results'} className="pb-2">
             {filteredCommands.length === 0 ? (
-              <div className="px-4 py-8 text-center text-muted-foreground text-[11px] font-mono" role="status">No matching commands</div>
+              <div className="px-4 py-8 text-center text-muted-foreground text-[11px] font-mono" role="status">{tabs ? 'No matching tabs' : 'No matching commands'}</div>
             ) : (
-              filteredCommands.map((cmd, idx) => (
+              filteredCommands.map(({ cmd, key }, idx) => (
               <div
-                key={cmd.id}
+                key={key}
                 id={`${paletteId}-option-${idx}`}
                 ref={idx === selectedIndex ? selectedRef : null}
                 role="option"
@@ -187,7 +217,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, comman
                   idx === selectedIndex ? 'bg-accent/10 border-l-2 border-accent' : 'border-l-2 border-transparent hover:bg-muted/70'
                 }`}
                 onClick={() => executeCommand(cmd, 'pointer')}
-                onMouseEnter={() => setSelectedIndex(idx)}
+                onMouseMove={() => setSelectedKey(key)}
               >
                 {cmd.icon && <div className={`${idx === selectedIndex ? 'text-accent' : 'text-muted-foreground'}`}>{cmd.icon}</div>}
                 <div className="flex-1">
@@ -212,12 +242,12 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, comman
           className="px-4 py-1.5 bg-card/90 backdrop-blur-sm border-t flex justify-between items-center text-[10px] text-muted-foreground font-mono relative z-10 tracking-[0.18em] uppercase"
           style={chromeBorderStyle}
         >
-          <span>Command Palette</span>
+          <span>{title}</span>
           <span className="tracking-[0.04em] normal-case">{filteredCommands.length} matches</span>
         </div>
       </div>
     </div>
   );
-};
+}
 
 export default CommandPalette;

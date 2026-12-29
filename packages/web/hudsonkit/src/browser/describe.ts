@@ -1,6 +1,6 @@
 // A grab as text for a chat: where the element is, what it says, and where
 // its code lives, so an agent can find it without the screenshot.
-import type { HudsonGrabKind, HudsonGrabPayload } from 'hudsonkit/bridge-protocol';
+import type { HudsonGrabKind, HudsonGrabPayload } from '../platform/bridgeProtocol';
 
 export interface DescribeGrabOptions {
   /** Add the element's HTML (capped). Default true. */

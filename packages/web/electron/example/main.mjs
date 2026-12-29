@@ -14,6 +14,7 @@ import {
   createHudsonBridge,
   createHudsonWindow,
   installHudsonMenu,
+  TAB_SHELL_MENU_COMMANDS,
   quitWhenWindowsClose,
 } from '../dist/main.js';
 
@@ -33,7 +34,7 @@ const bridge = createHudsonBridge({
 quitWhenWindowsClose();
 
 app.whenReady().then(() => {
-  installHudsonMenu({ bridge });
+  installHudsonMenu({ bridge, tabCommands: TAB_SHELL_MENU_COMMANDS });
   const win = createHudsonWindow({ url, bridge, backgroundColor: '#0a0b0d' });
   if (check) runCheck(win).catch((error) => {
     console.error('[example] check failed', error);
