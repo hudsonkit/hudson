@@ -284,7 +284,7 @@ describe('shared workspace commands', () => {
   });
 
   it('keeps Ctrl+P in an xterm with a page binding and no bridge', () => {
-    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux');
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
     setup({ keyBindings: { 'tabs.switch': 'Mod+P' } });
     const terminal = screen.getByRole('button', { name: 'Draft options' });
     terminal.classList.add('xterm');
@@ -297,7 +297,7 @@ describe('shared workspace commands', () => {
   });
 
   it('preserves terminal control keys on non-Apple hosts while supporting Ctrl shortcuts elsewhere', () => {
-    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux');
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
     const { editor } = setup({ native: true });
     editor.setAttribute('data-hudson-terminal', 'active');
     expect(key('p', { ctrlKey: true })).toBe(true);

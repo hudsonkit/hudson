@@ -14,11 +14,9 @@ export type { HudsonElementPick } from 'hudsonkit/bridge-protocol';
 export type {
   BrowserDriverControls,
   BrowserDriverPlacement,
-  BrowserGrab,
   BrowserSuggestion,
   BrowserViewProps,
   BrowserViewportPreset,
 } from './BrowserView';
-export { displayAddress, DUCKDUCKGO_SEARCH, isLocalUrl, normalizeAddress } from './address';
-export { describeConsoleEntries, describeGrab } from './describe';
-export type { BrowserConsoleEntry, DescribeGrabOptions } from './describe';
+export { describeConsoleEntries, describeGrab, displayAddress, DUCKDUCKGO_SEARCH, isLocalUrl, normalizeAddress } from 'hudsonkit/browser';
+export type { BrowserConsoleEntry, BrowserGrab, DescribeGrabOptions } from 'hudsonkit/browser';

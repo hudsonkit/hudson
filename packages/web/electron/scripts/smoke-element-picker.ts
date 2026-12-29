@@ -32,11 +32,11 @@ async function launch() {
 }
 
 async function smoke() {
-  const { app, BrowserWindow, dialog, session, webContents } = require('electron') as typeof import('electron');
-  const { createHudsonBridge } = require('../src/bridge') as typeof import('../src/bridge');
-  const { installGuests } = require('../src/guests') as typeof import('../src/guests');
-  const { installBrowser } = require('../src/browser') as typeof import('../src/browser');
-  const { GRAB_WORLD_ID } = require('../src/grab-script') as typeof import('../src/grab-script');
+  const { app, BrowserWindow, dialog, session, webContents } = await import('electron');
+  const { createHudsonBridge } = await import('../src/bridge');
+  const { installGuests } = await import('../src/guests');
+  const { installBrowser } = await import('../src/browser');
+  const { GRAB_WORLD_ID } = await import('../src/grab-script');
 
   const work = app.getAppPath();
   let stage = 'startup';

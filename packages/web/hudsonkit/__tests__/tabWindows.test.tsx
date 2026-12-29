@@ -592,7 +592,7 @@ describe('native tab-window transfer', () => {
     const disk = new Promise<void>(resolve => { unlock = resolve; });
     const store: TabStore = {
       load: memory.load,
-      save: vi.fn(async (key, workspace) => {
+      save: vi.fn<TabStore['save']>(async (key, workspace) => {
         if (workspace.instances.some(tab => tab.instanceId === 'home-1')) await disk;
         await memory.save(key, workspace);
       }),

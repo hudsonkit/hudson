@@ -183,6 +183,7 @@ async function launch() {
     const source: BunPlugin = {
       name: 'hudsonkit-source',
       setup(build) {
+        build.onResolve({ filter: /^hudsonkit\/browser$/ }, () => ({ path: join(root, 'packages/web/hudsonkit/src/browser.ts') }));
         build.onResolve({ filter: /^hudsonkit\/context$/ }, () => ({ path: join(root, 'packages/web/hudsonkit/src/context.ts') }));
         build.onResolve({ filter: /^hudsonkit\/bridge-protocol$/ }, () => ({ path: join(root, 'packages/web/hudsonkit/src/platform/bridgeProtocol.ts') }));
       },

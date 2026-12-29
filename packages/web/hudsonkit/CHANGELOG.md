@@ -6,24 +6,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-29
+
+### Desktop workspaces
+
+- Move a tab within a strip, into a split or to a dock while keeping its
+  component mounted. The tab search and command palette also accept keyboard
+  moves. Closing a tab selects its right neighbor first. Moving it away
+  selects the left neighbor first.
+- Restore the layout and keyboard focus together. Save panel sizes, theme
+  and custom shortcuts. Use the same commands from a menu or the palette.
+- Opt into window transfers with a compatible Electron host. Apps provide
+  serializable state and reconnect to their own live sessions. See
+  [the transfer contract](https://github.com/hudsonkit/hudson/tree/main/packages/web/hudsonkit#moving-tabs-between-windows).
+- Keep managed terminals connected across view changes. The new bridge
+  types also describe a single picked browser element.
+- The Electron adapter builds from the [Hudson source tree](https://github.com/hudsonkit/hudson/tree/main/packages/web/electron).
+  The npm release includes the web SDK.
+
 ### Added
 
+- `hudsonkit/browser` returns as a small set of address and capture helpers
+  for apps that supply their own browser surface. It works in plain web
+  builds. `BrowserView` and `browserTabApp` remain in
+  `@hudsonkit/electron/browser`.
 - `hudsonkit/terminal` exports Hudson's seven terminal themes
   (`HUD_TERMINAL_THEMES`, `terminalThemeById`, `xtermThemeFor`), with the
   same ids and colors as `HudTerminalThemes` in HudsonKit. A test fails when
   the web colors drift from the Swift ones.
 - `TerminalRelay` takes `themeId`. A known id sets the colors and overrides
   `colorScheme`; no id or an unknown one keeps the current palettes. Nothing
-  changes for callers that don't pass it, so this fits a 0.7.x release and
-  `@hudsonkit/electron`'s `<0.8.0` peer range.
+  changes for callers that omit it.
 
 ## [0.7.0] - 2026-12-07
 
 ### Removed
 
 - **Breaking:** remove the `hudsonkit/browser` subpath (added in 0.6.0). The
-  browser view moved to `@hudsonkit/electron/browser`, whose first published
-  version ships with this release. The 0.6.0 subpath broke pure web builds:
+  browser view moved to `@hudsonkit/electron/browser`, available from
+  the Hudson source tree. The 0.6.0 subpath broke pure web builds:
   it reached the Electron `<webview>` path from a package that web apps also
   install.
 

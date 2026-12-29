@@ -16,6 +16,8 @@ const dist = join(pkgRoot, 'dist');
 /** @type {{ path: string; minBytes?: number }[]} */
 const required = [
   { path: join(dist, 'index.js'), minBytes: 1 },
+  { path: join(dist, 'browser.js'), minBytes: 1 },
+  { path: join(dist, 'browser.d.ts'), minBytes: 1 },
   // The consumer-visible CSS surface. Missing this is the classic pack bug.
   { path: join(dist, 'styles.css'), minBytes: 1024 },
   { path: join(dist, 'styles.d.ts'), minBytes: 1 },
@@ -52,4 +54,4 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
-process.stdout.write('[hudsonkit] assert-dist: ok (styles.css + companions present)\n');
+process.stdout.write('[hudsonkit] assert-dist: all required files present\n');

@@ -9,12 +9,28 @@ follows the rules in [HUD-015 §13](../../../docs/specs/hud-015-tabs.md):
 
 ## Install
 
+The Electron adapter ships as source. Build it from a pinned Hudson checkout
+with the matching SDK. From the repository root, run
+
 ```sh
-bun add @hudsonkit/electron hudsonkit
-bun add -d electron
+bun install --frozen-lockfile
+bun run --filter @hudsonkit/ai build
+bun run --cwd packages/web/hudsonkit build
+bun run --cwd packages/web/electron build
+bun run --cwd packages/web/electron check:consumer --skip-build
+bun pm pack --cwd packages/web/electron --filename "$PWD/hudsonkit-electron.tgz"
 ```
 
-`hudsonkit` and `electron` are peer dependencies: the app owns one copy of each.
+In the consuming app, install that archive alongside the SDK and Electron.
+Keep one copy of each peer in the app.
+
+```sh
+bun add ./hudsonkit-electron.tgz hudsonkit@0.7.1
+bun add -d electron@44.9.3
+```
+
+Copy the archive to the app first, or use its full path. The adapter uses
+the workspace channels introduced in HudsonKit 0.7.1.
 
 ## Main process
 
@@ -197,10 +213,9 @@ must be one `installBrowser`'s `partitions` accepts, and a custom app id must ma
 When the window can't host a browser tab, the tab shows which piece is missing and logs it with `console.error`: no
 guest policy on the window, no `installBrowser` in main, or no host bridge in the page.
 
-**Web builds.** `@hudsonkit/electron/browser` is for code that runs in Electron. An app whose page also ships as a
-plain web build should import it only from its desktop entry, or alias it to a stub in the web build, so the web build
-never resolves `@hudsonkit/electron`. The channel types (`HudsonGrabPayload`, `HUDSON_BROWSER_CHANNEL`, …) are in
-`hudsonkit/bridge-protocol`, which web code may import.
+**Web builds.** Import `BrowserView` and `browserTabApp` only from the Electron entry of your app.
+Shared pages can use `hudsonkit/browser` for address handling, capture descriptions and the browser channel.
+The full wire types live in `hudsonkit/bridge-protocol`. Both SDK entries work without Electron.
 
 ### Pick an element
 

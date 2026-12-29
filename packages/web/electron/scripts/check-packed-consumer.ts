@@ -7,7 +7,7 @@
 // hudsonkit and @hudsonkit/electron as they would publish, installs them in
 // throwaway apps outside the repo (no aliases, no hoisting) and checks:
 //
-//   web       A web-only app (hudsonkit/workspace, no @hudsonkit/electron)
+//   web       A web-only app (hudsonkit/workspace and hudsonkit/browser)
 //             builds, and its bundle has no browser-tab view code.
 //   browser   An app that imports only @hudsonkit/electron/browser and
 //             hudsonkit/context builds without any of hudsonkit's optional
@@ -102,13 +102,15 @@ try {
 
   const VIEW_CODE = ['getWebContentsId', '"webview"', "'webview'"];
 
-  step('web: a web-only app with hudsonkit/workspace and no @hudsonkit/electron');
+  step('web: workspace and browser helpers without @hudsonkit/electron');
   {
     const dir = app('web', { hudsonkit, ...workspacePeers }, {
       'src/main.js': `import { createElement as h } from 'react';
 import { createRoot } from 'react-dom/client';
 import { PlatformProvider, WEB_ADAPTER } from 'hudsonkit/context';
 import { TabArea } from 'hudsonkit/workspace';
+import { HUDSON_BROWSER_CHANNEL, describeConsoleEntries, describeGrab, displayAddress, DUCKDUCKGO_SEARCH, isLocalUrl, normalizeAddress } from 'hudsonkit/browser';
+console.log(HUDSON_BROWSER_CHANNEL, describeConsoleEntries, describeGrab, displayAddress, DUCKDUCKGO_SEARCH, isLocalUrl, normalizeAddress);
 createRoot(document.getElementById('root')).render(h(PlatformProvider, { adapter: WEB_ADAPTER }, h(TabArea, { apps: [] })));
 `,
     });

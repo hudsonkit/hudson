@@ -1,6 +1,6 @@
 {
   "name": "@hudsonkit/electron",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Electron window, menu, preload, bridge relay and browser tabs for HudsonKit apps. Electron is the UI; long-running work stays in a separate host process.",
   "keywords": [
     "hudsonkit",
@@ -8,7 +8,7 @@
     "preload",
     "bridge"
   ],
-  "homepage": "https://github.com/arach/hudson/tree/main/packages/web/electron#readme",
+  "homepage": "https://github.com/hudsonkit/hudson/tree/main/packages/web/electron#readme",
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
@@ -39,7 +39,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/arach/hudson.git",
+    "url": "https://github.com/hudsonkit/hudson.git",
     "directory": "packages/web/electron"
   },
   "scripts": {
@@ -52,7 +52,7 @@
   },
   "peerDependencies": {
     "electron": ">=35",
-    "hudsonkit": ">=0.7.0 <0.8.0",
+    "hudsonkit": ">=0.7.1 <0.8.0",
     "react": "^19.0.0"
   },
   "peerDependenciesMeta": {

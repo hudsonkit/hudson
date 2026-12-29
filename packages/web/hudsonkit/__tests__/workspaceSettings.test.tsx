@@ -217,7 +217,7 @@ describe('shared workspace settings', () => {
   });
 
   it('ignores invalid storage and applies synchronized changes without taking Ctrl shortcuts from terminals', async () => {
-    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux');
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
     window.localStorage.setItem(storageKey, JSON.stringify({ ...custom, 'tabs.switch': 'Mod+W' }));
     const { editor } = await setup();
     expect(button('Command palette (Ctrl+Shift+P)')).toBeVisible();

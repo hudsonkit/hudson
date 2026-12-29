@@ -50,10 +50,10 @@ import {
   type HudsonGrabResult,
   type HudsonGuestsEvent,
 } from 'hudsonkit/bridge-protocol';
-import { displayAddress, DUCKDUCKGO_SEARCH, normalizeAddress } from './address';
-import { describeConsoleEntries, type BrowserConsoleEntry } from './describe';
-
-export type BrowserGrab = NonNullable<HudsonGrabResult>;
+import {
+  describeConsoleEntries, displayAddress, DUCKDUCKGO_SEARCH, normalizeAddress,
+  type BrowserConsoleEntry, type BrowserGrab,
+} from 'hudsonkit/browser';
 
 export type BrowserViewportPreset = 'desktop' | 'tablet' | 'mobile';
 

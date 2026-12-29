@@ -8,7 +8,7 @@ import type { ReactNode } from 'react';
 import type { HudsonApp } from 'hudsonkit';
 import { useTab } from 'hudsonkit/context';
 import { BROWSER_TAB_APP_ID, DEFAULT_BROWSER_PARTITION } from '../browser-defaults';
-import { displayAddress } from './address';
+import { displayAddress } from 'hudsonkit/browser';
 import { BrowserView, type BrowserViewProps } from './BrowserView';
 
 /** What a browser tab passes through to its BrowserView. */

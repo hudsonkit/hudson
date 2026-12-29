@@ -4,15 +4,12 @@ SDK and chrome primitives for canvas and panel-based Hudson applications.
 
 ## Installation
 
-This is a workspace package. Add to your app's `package.json`:
-
-```json
-{
-  "dependencies": {
-    "hudsonkit": "workspace:*"
-  }
-}
+```sh
+bun add hudsonkit
 ```
+
+Inside the Hudson monorepo, use `workspace:*` instead. For desktop windows,
+follow the [Electron adapter build instructions](https://github.com/hudsonkit/hudson/tree/main/packages/web/electron#install).
 
 ## Usage
 
@@ -83,6 +80,22 @@ function AdminApp() {
   );
 }
 ```
+
+### Address bars and capture summaries
+
+If your app supplies its own browser surface, `hudsonkit/browser` handles
+addresses and formats captures without importing React or Electron.
+
+```ts
+import { displayAddress, normalizeAddress } from 'hudsonkit/browser';
+
+const url = normalizeAddress('5173'); // 'http://localhost:5173/'
+if (url) console.log(displayAddress(url));
+```
+
+Use `describeGrab` and `describeConsoleEntries` to turn selections and console
+output into text. The Electron view and tab app live in
+[`@hudsonkit/electron/browser`](https://github.com/hudsonkit/hudson/tree/main/packages/web/electron).
 
 ## Components
 
@@ -164,7 +177,7 @@ originating tab area by default.
 ### Moving tabs between windows
 
 Enable `tabWindows` on one `TabShell` or `TabArea` per desktop window. The
-[Electron host](../electron/README.md#tab-windows) must also enroll the home
+[Electron host](https://github.com/hudsonkit/hudson/tree/main/packages/web/electron#tab-windows) must also enroll the home
 window. Set `tab: { transfer: true }` on each app that can reopen from its
 params. Other apps retain ordinary in-window drag behavior.
 
