@@ -12,7 +12,7 @@ export function SectionGallery() {
             Four apps, <em>one</em> kit.
           </h2>
           <p className="hk-lede">
-            Each ships independently, with its own brand, its own scope, and its own audience. They share Hudson the way print designers share a type system: identical bones, distinct identities.
+            See how the same workspace tools fit a voice recorder, a coding session, a reading list, and a Mac desktop.
           </p>
         </div>
         <ul className="hk-apps">

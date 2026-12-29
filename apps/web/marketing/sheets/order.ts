@@ -13,6 +13,7 @@ export const ALL_SHEET_IDS = [
   'primitives',
   'quickstart',
   'contract',
+  'desktop',
   'gallery',
   'start',
 ] as const;
@@ -21,7 +22,7 @@ export type SheetId = (typeof ALL_SHEET_IDS)[number];
 
 // The home page. The numbered drafting sheets are parked: the live workspace
 // and the contract demo tell the story the diagrams used to.
-export const SHEET_ORDER: readonly SheetId[] = ['hero', 'contract', 'gallery', 'start'];
+export const SHEET_ORDER: readonly SheetId[] = ['hero', 'contract', 'desktop', 'gallery', 'start'];
 
 const pad = (n: number) => String(n).padStart(2, '0');
 

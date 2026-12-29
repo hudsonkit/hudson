@@ -9,6 +9,7 @@ import { Sheet05Apps } from './Sheet05Apps';
 import { Sheet06Primitives } from './Sheet06Primitives';
 import { Sheet07Quickstart } from './Sheet07Quickstart';
 import { SectionContract } from './SectionContract';
+import { SectionDesktop } from './SectionDesktop';
 import { SectionGallery } from './SectionGallery';
 import { SectionStart } from './SectionStart';
 import { SHEET_ORDER, type SheetId } from './order';
@@ -30,6 +31,7 @@ const entries: SheetEntry[] = [
   { id: 'primitives', label: 'Primitives', Component: Sheet06Primitives },
   { id: 'quickstart', label: 'Implementation', Component: Sheet07Quickstart },
   { id: 'contract', label: 'How it works', Component: SectionContract },
+  { id: 'desktop', label: 'Desktop', Component: SectionDesktop },
   { id: 'gallery', label: 'Built on Hudson', Component: SectionGallery },
   { id: 'start', label: 'Get started', Component: SectionStart },
 ];

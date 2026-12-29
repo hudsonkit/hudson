@@ -12,6 +12,7 @@ export function SiteHeader() {
         <InlineDraftingToolbar className="hk-header__tools" />
         <nav className="hk-header__nav" aria-label="Main">
           <a href="#contract" className="hk-header__opt">How it works</a>
+          <a href="#desktop" className="hk-header__opt">Desktop</a>
           <a href="#gallery" className="hk-header__opt">Apps</a>
           <a href="/docs">Docs</a>
           <a href={REPOSITORY_URL} target="_blank" rel="noopener noreferrer" className="hk-header__opt">GitHub</a>
