@@ -302,9 +302,10 @@ describe('resolveOpenCodeBin', () => {
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'opencode2'), '#!/bin/sh\n', { mode: 0o755 });
     }
-    expect(resolveOpenCodeBin({ HOME: root, PATH: stale })).toBe(join(good, 'opencode2'));
-    expect(resolveOpenCodeBin({ HOME: join(root, 'none'), PATH: stale })).toBe(join(stale, 'opencode2'));
-    expect(resolveOpenCodeBin({ HOME: root, PATH: stale, OPENCODE_V2_BIN: join(stale, 'opencode2') })).toBe(
+    const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', HOME: root, PATH: stale };
+    expect(resolveOpenCodeBin(env)).toBe(join(good, 'opencode2'));
+    expect(resolveOpenCodeBin({ ...env, HOME: join(root, 'none') })).toBe(join(stale, 'opencode2'));
+    expect(resolveOpenCodeBin({ ...env, OPENCODE_V2_BIN: join(stale, 'opencode2') })).toBe(
       join(stale, 'opencode2'),
     );
   });
