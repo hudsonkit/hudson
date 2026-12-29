@@ -42,7 +42,7 @@ import {
   reactInfoScript,
 } from './grab-script';
 import { clampElementPick, clampGrabPayload } from './grab';
-import { createBrowserPipController } from './browser-pip';
+import { createBrowserPipController, type BrowserPipControllerOptions } from './browser-pip';
 import { BROWSER_TAB_APP_ID, DEFAULT_BROWSER_PARTITION } from './browser-defaults';
 import { allGuests, findGuest, guestRegistryFor, isWebUrl, onGuestAttached, type HudsonGuestAttached } from './guests';
 
@@ -54,6 +54,8 @@ export interface HudsonBrowserOptions {
   appId?: string;
   /** Open a page for a host process. Default: `tabs.open` for `appId` in the focused window. */
   openTab?: (url: string) => void;
+  /** Explain how to reopen a hidden preview and enable the host action while its tab exists. */
+  pipRecovery?: BrowserPipControllerOptions['recovery'];
   /** Largest capture PNG, in bytes; bigger ones are scaled down. Default 2 MB (Orca's budget). */
   maxCaptureBytes?: number;
   /** The picker's highlight colour. */
@@ -144,6 +146,7 @@ export function installBrowser(options: HudsonBrowserOptions): HudsonBrowser {
   };
 
   const pip = createBrowserPipController({
+    recovery: options.pipRecovery,
     onFocusGuest: (guest) => {
       const hostWin = BrowserWindow.fromWebContents(guest.host);
       if (hostWin && !hostWin.isDestroyed()) {
